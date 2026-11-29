@@ -21,7 +21,7 @@
 
 namespace synthux {
 
-class String {
+class String final {
 public:
   static constexpr uint8_t kNotesCount = 8;
   static constexpr uint8_t kVoicesCount = 7;
@@ -61,10 +61,36 @@ public:
   bool IsMono() const { return _is_mono; }
   void SetMono(const bool mono);
   void ToggleMono() { SetMono(!_is_mono); }
-  int8_t ActiveMonoPad() const { return (_mono_stack_size > 0) ? static_cast<int8_t>(_mono_stack[_mono_stack_size - 1]) : -1; }
+  int8_t ActiveMonoPad() const {
+    if (_mono_stack_size == 0) return -1;
+    const auto& top = _mono_stack[_mono_stack_size - 1];
+    return top.is_midi ? -1 : static_cast<int8_t>(top.note);
+  }
+  bool IsVoiceMidi(const uint8_t voice_num) const {
+    return voice_num < kVoicesCount && _vstate[voice_num].is_midi;
+  }
+  bool IsMonoMidi() const {
+    return _is_mono && _mono_stack_size > 0 && _mono_stack[_mono_stack_size - 1].is_midi;
+  }
+  bool IsMidiBowActive() const { return _midi_bow_active; }
+  float MidiBowCC() const { return _midi_bow_cc; }
 
   void NoteOn(const uint8_t note_num, const float velocity = 1.f);
   void NoteOff(const uint8_t note_num);
+
+  // Chromatic MIDI & MPE (Ch 1 = global, Ch 2..16 = per-voice MPE)
+  void MidiNoteOn(const uint8_t ch, const uint8_t note, const uint8_t velocity);
+  void MidiNoteOff(const uint8_t ch, const uint8_t note);
+  void MidiPitchBend(const uint8_t ch, const float norm_bend);
+  void MidiChannelPressure(const uint8_t ch, const float pressure);
+  void MidiPolyPressure(const uint8_t ch, const uint8_t note, const float pressure);
+  void MidiChannelSlide(const uint8_t ch, const float value);
+  void SetMidiBowCC(const float value);
+  void SetMidiDampenCC(const float value);
+  void SetMidiSustain(const bool down);
+  void SetMidiBendRange(const uint8_t ch, const uint8_t semitones);
+  void ResetMidiControllers();
+  void ProcessMidiVoices();
 
   void SetVoicePressure(const uint8_t voice_num, const float pressure);
   void SetVoiceSustain(const uint8_t voice_num, const bool sustain);
@@ -78,9 +104,10 @@ public:
   void SetExciterMode(const int mode) {
     if (_exciter_mode != mode) {
       _exciter_mode = mode;
-      for (auto& v : _vox) {
-        v.SetBowPressure(0.0f);
-        v.SetSustain(false);
+      for (size_t i = 0; i < kVoicesCount; i++) {
+        _vox[i].SetBowPressure(0.0f);
+        _vox[i].SetSustain(false);
+        _vstate[i].hold_ticks = 0;
       }
     }
   }
@@ -88,12 +115,14 @@ public:
   void SetPadPressure(const uint8_t voice_num, const float pressure) {
     if (voice_num < kVoicesCount) {
       _pad_pressure[voice_num] = pressure;
-      _vox[voice_num].SetAftertouch(pressure);
+      if (!_vstate[voice_num].is_midi) {
+        _vox[voice_num].SetAftertouch(pressure);
+      }
     }
   }
 
   bool IsNoteLatched(const uint8_t num) const {
-    return _is_arp_on && _latch.on() && _latch.is_held(num);
+    return _is_arp_on && _latch.on() && _latch.is_held(kPadKeyFlag | num);
   }
 
   void Reset();
@@ -149,18 +178,68 @@ public:
 private:
   NOCOPY(String)
 
+  static constexpr uint8_t kPadKeyFlag = 0x80;
+  static constexpr uint8_t kMidiChannels = 16;
+  static constexpr uint8_t kEmptyNote = 0xFE;
+
+  struct VoiceState {
+    bool     is_midi;
+    bool     held;
+    bool     sustained;
+    bool     has_pressure;
+    uint8_t  midi_ch;
+    uint8_t  midi_note;
+    float    velocity;
+    float    pressure;
+    float    bright_y;
+    uint16_t hold_ticks;
+    uint32_t age;
+  };
+
+  struct MonoEntry {
+    bool    is_midi;
+    bool    sustained;
+    uint8_t ch;
+    uint8_t note;
+    float   freq;
+    float   velocity;
+  };
+
+  struct ArpMidiMeta {
+    uint8_t note;
+    uint8_t ch;
+    float   oct_mult;
+    bool    sustained;
+  };
+
+  static void _latch_on_thunk(void* ctx, uint8_t num, uint8_t vel);
+  static void _latch_off_thunk(void* ctx, uint8_t num);
+
   void _process_clock();
   void _reset_rhythm();
   void _on_clock_tick(const bool external);
   void _on_arp_note_on(uint8_t num, uint8_t vel);
   void _on_arp_note_off(uint8_t num);
 
-  void _on_latch_note_on(uint8_t num);
-  void _on_latch_note_off(uint8_t num);
-
   float _humanized_note_freq(uint8_t note);
+  float _humanized_midi_freq(float base_freq);
   void _humanize_and_apply(uint8_t voice_num);
+  void _apply_voice_brightness(uint8_t voice_num);
   void _update_damping();
+  void _update_dampen_state();
+
+  float _midi_note_to_freq(uint8_t note) const;
+  float _effective_bend(uint8_t voice_num) const;
+  float _midi_bow_pressure(uint8_t voice_num) const;
+  uint8_t _alloc_midi_voice(uint8_t ch, uint8_t note);
+  void _trigger_voice(uint8_t voice_num, float freq, float eff_vel, float bow_p, bool bow_on_pluck);
+  void _mono_push(const MonoEntry& entry);
+  void _mono_restore_top();
+  void _apply_midi_voice_expr(uint8_t voice_num);
+  void _release_midi_voice(uint8_t voice_num);
+  void _release_mono_entry(uint8_t idx);
+  void _upsert_arp_meta(uint8_t note, uint8_t ch, float oct_mult);
+  ArpMidiMeta* _find_arp_meta(uint8_t note);
 
   static constexpr uint8_t kPPQN = 48;
   static constexpr uint8_t kPPQNExtern = 24;
@@ -182,8 +261,6 @@ private:
   std::default_random_engine _rand_engine;
   std::uniform_int_distribution<uint8_t> _dice;
 
-  std::array<bool, kNotesCount> _note_hold;
-  std::array<bool, kNotesCount> _note_on;
   std::array<float, 2> _reverb_in;
   std::array<float, 2> _reverb_out;
   std::array<float, 2> _bus;
@@ -215,12 +292,27 @@ private:
   float _trans_mult;
   std::array<float, kVoicesCount> _pad_pressure;
   bool _is_mono;
-  std::array<uint8_t, kVoicesCount> _mono_stack;
+  std::array<MonoEntry, kNotesCount> _mono_stack;
   uint8_t _mono_stack_size;
   float _current_oct_mult;
   std::array<float, kVoicesCount> _voice_oct_mult;
   bool _is_dampen_active;
   float _dampen_pressure;
+  bool _pad_dampen_active;
+  float _pad_dampen_pressure;
+  float _midi_dampen_cc;
+  float _midi_bow_cc;
+  bool _midi_bow_active;
+  bool _sustain_pedal;
+  float _global_bend_range;
+  float _mpe_bend_range;
+  uint32_t _voice_age;
+  uint8_t _rr_voice;
+  std::array<VoiceState, kVoicesCount> _vstate;
+  std::array<ArpMidiMeta, kNotesCount> _arp_meta;
+  std::array<float, kMidiChannels> _ch_bend_mult;
+  std::array<float, kMidiChannels> _ch_y_offset;
+  std::array<bool, kMidiChannels> _ch_has_y;
   daisysp::Svf _body_filter_l;
   daisysp::Svf _body_filter_r;
   daisysp::DcBlock _dc_block_l;

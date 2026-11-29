@@ -14,7 +14,7 @@ public:
   FastString() {}
   ~FastString() {}
 
-  void Init(float sample_rate) {
+  __attribute__((noinline, optimize("Os"))) void Init(float sample_rate) {
     sample_rate_ = sample_rate;
     float r_dc = 1.0f - 10.0f / sample_rate_;
     dc_k_ = (1.0f - r_dc) / (1.0f + r_dc);
@@ -273,6 +273,7 @@ public:
   Vox(): 
     _sample_rate { 48000.f },
     _freq_mult { 1.f },
+    _bend_mult { 1.f },
     _current_freq { 220.f },
     _target_freq { 220.f },
     _base_freq { 220.f },
@@ -303,7 +304,7 @@ public:
   {}
   ~Vox() {}
 
-  void Init(float sample_rate, float initial_freq = 220.f, uint32_t seed = 123456789u) {
+  __attribute__((noinline, optimize("Os"))) void Init(float sample_rate, float initial_freq = 220.f, uint32_t seed = 123456789u) {
     _sample_rate = sample_rate;
     _rand_seed = seed;
     _string.Init(sample_rate);
@@ -318,6 +319,7 @@ public:
     _aftertouch_baseline = 0.5f;
     _aftertouch_lockout = 0;
     _freq_mult = 1.f;
+    _bend_mult = 1.f;
     _freq_scale = 1.f;
     _is_active = false;
     _silent_samples = 0;
@@ -333,6 +335,12 @@ public:
     _target_aftertouch = daisysp::fclamp(pressure, 0.f, 1.f);
   }
 
+  void SetMidiAftertouch(float pressure) {
+    _aftertouch_lockout = 0;
+    _aftertouch_baseline = 0.0f;
+    _target_aftertouch = daisysp::fclamp(pressure, 0.f, 1.f);
+  }
+
   void SetBrightness(const float value) {
     _brightness = daisysp::fclamp(value, 0.f, 1.f);
     _update_bright_ratio();
@@ -340,7 +348,7 @@ public:
     _update_string_params();
   }
 
-  void SetStructure(const float value) {
+  __attribute__((noinline, optimize("Os"))) void SetStructure(const float value) {
     _structure = daisysp::fclamp(value, 0.f, 1.f);
     const float non_linearity = _structure < 0.24f
       ? (_structure - 0.24f) * 4.166f
@@ -353,22 +361,22 @@ public:
     _update_string_params();
   }
 
-  void NoteOn(float freq, float velocity = 1.f) {
+  __attribute__((noinline)) void NoteOn(float freq, float velocity = 1.f) {
     _base_freq = freq;
-    _target_freq = freq;
-    _current_freq = freq;
+    _target_freq = freq * _bend_mult;
+    _current_freq = _target_freq;
     _aftertouch = 0.f;
     _target_aftertouch = 0.f;
     _aftertouch_baseline = 1.0f;
     _aftertouch_lockout = 12000; // 250ms at 48kHz: rock-solid stable strike attack
     _accent = daisysp::fclamp(0.04f + 0.90f * velocity, 0.02f, 0.95f);
-    float eff_freq = daisysp::fclamp(freq * _freq_mult, 20.f, 8000.f);
+    float eff_freq = daisysp::fclamp(_current_freq * _freq_mult, 20.f, 8000.f);
     float freq_comp = daisysp::fclamp(sqrtf(eff_freq / 261.63f), 0.60f, 1.20f);
     _strike_gain = velocity * (0.05f + 0.95f * velocity) * freq_comp;
     _update_bright_ratio();
     _update_filter();
     _update_string_params();
-    _update_freq_internal(freq);
+    _update_freq_internal(_current_freq);
 
     _remaining_impulse = static_cast<size_t>(1.0f / _f0);
     if (_remaining_impulse < 1) _remaining_impulse = 1;
@@ -381,10 +389,18 @@ public:
 
   void SetFreq(float freq) {
     _base_freq = freq;
-    _target_freq = freq;
+    _target_freq = freq * _bend_mult;
     if (!_is_active || !_is_bowing) {
-      _current_freq = freq;
-      _update_freq_internal(freq);
+      _current_freq = _target_freq;
+      _update_freq_internal(_current_freq);
+    }
+  }
+
+  void SetBendMult(const float mult) {
+    _bend_mult = mult;
+    if (!_is_active) {
+      _target_freq = _base_freq * _bend_mult;
+      _current_freq = _target_freq;
     }
   }
 
@@ -421,11 +437,12 @@ public:
   bool IsActive() const { return _is_active; }
   bool IsBowing() const { return _is_bowing; }
 
-  void Reset() {
+  __attribute__((noinline, optimize("Os"))) void Reset() {
     _string.Reset();
     _filter.Init(_sample_rate);
     _filter.SetRes(0.0f);
     _dc_block.Init(_sample_rate);
+    _bend_mult = 1.f;
     _is_active = false;
     _is_bowing = false;
     _bow_pressure = 0.f;
@@ -456,7 +473,7 @@ public:
           _aftertouch_baseline = daisysp::fclamp(_target_aftertouch, 0.10f, 0.85f);
           _aftertouch = 0.0f;
         }
-        _target_freq = _base_freq;
+        _target_freq = _base_freq * _bend_mult;
       } else {
         // Only respond to intentional extra pressure beyond the landing touch
         float extra = _target_aftertouch - _aftertouch_baseline;
@@ -468,12 +485,12 @@ public:
         // Subtle acoustic bend (max +25 cents at full squeeze):
         // Hand micro-rocking directly generates real acoustic finger vibrato
         float bend = (_aftertouch * _aftertouch) * 0.015f;
-        _target_freq = _base_freq * (1.0f + bend);
+        _target_freq = _base_freq * _bend_mult * (1.0f + bend);
       }
     } else {
       // Bow mode: subtle physical pitch deflection under heavy bow force (~2-4 cents flattening)
       float pitch_flatten = daisysp::fclamp((_bow_env - 0.55f) * 0.006f, 0.0f, 0.003f);
-      _target_freq = _base_freq * (1.0f - pitch_flatten);
+      _target_freq = _base_freq * _bend_mult * (1.0f - pitch_flatten);
       _aftertouch = 0.0f;
     }
 
@@ -598,6 +615,7 @@ private:
 
   float _sample_rate;
   float _freq_mult;
+  float _bend_mult;
   float _current_freq;
   float _target_freq;
   float _base_freq;

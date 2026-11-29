@@ -10,7 +10,9 @@ float norm(const uint8_t value) {
     return static_cast<float>(value) / 127.f;
 };
 
-void StringUI::Init(daisy::DaisySeed& hw) {
+#define UI_COLD __attribute__((optimize("Os")))
+
+UI_COLD void StringUI::Init(daisy::DaisySeed& hw) {
     // Callbacks ................................................
     using namespace std::placeholders;
     auto on_touch = std::bind(&StringUI::_on_pad_touch, this, _1);
@@ -34,7 +36,7 @@ void StringUI::Init(daisy::DaisySeed& hw) {
     #endif
 };
 
-void StringUI::Process(DaisySeed& hw) {
+UI_COLD void StringUI::Process(DaisySeed& hw) {
     #ifdef USB_MIDI
     _process_midi();
     #endif
@@ -151,13 +153,20 @@ void StringUI::Process(DaisySeed& hw) {
                 }
             }
 
+            if (_exciter_mode != 0 && touched && _string.IsMidiBowActive()) {
+                float midi_bow = _string.MidiBowCC();
+                if (midi_bow > voice_bow_p) voice_bow_p = midi_bow;
+            }
+
             if (!_string.IsMono()) {
-                if (!is_arp_on || _exciter_mode == 1) {
-                    _string.SetVoicePressure(i, voice_bow_p);
-                    _string.SetVoiceSustain(i, voice_bow_p > 0.001f);
-                }
-                if (_exciter_mode == 0) {
-                    _string.SetVoiceAftertouch(i, press);
+                if (touched || !_string.IsVoiceMidi(i)) {
+                    if (!is_arp_on || _exciter_mode == 1) {
+                        _string.SetVoicePressure(i, voice_bow_p);
+                        _string.SetVoiceSustain(i, voice_bow_p > 0.001f);
+                    }
+                    if (_exciter_mode == 0) {
+                        _string.SetVoiceAftertouch(i, press);
+                    }
                 }
             } else {
                 if (active_mono == i) {
@@ -167,7 +176,7 @@ void StringUI::Process(DaisySeed& hw) {
             }
         }
 
-        if (_string.IsMono()) {
+        if (_string.IsMono() && !_string.IsMonoMidi()) {
             if (!is_arp_on || _exciter_mode == 1) {
                 _string.SetVoicePressure(0, mono_bow_p);
                 _string.SetVoiceSustain(0, mono_bow_p > 0.001f);
@@ -175,6 +184,8 @@ void StringUI::Process(DaisySeed& hw) {
             _string.SetVoiceAftertouch(0, (_exciter_mode == 0 && active_mono >= 0) ? active_mono_press : 0.0f);
         }
     }
+
+    _string.ProcessMidiVoices();
 
     // Single-layer knobs are always active; after a MIDI CC Set()
     // they only take over again once physically moved.
@@ -251,7 +262,7 @@ void StringUI::Process(DaisySeed& hw) {
     hw.SetLed(led_state);
 };
 
-void StringUI::_on_pad_touch(uint16_t pad) {
+UI_COLD void StringUI::_on_pad_touch(uint16_t pad) {
     // Scale, Tempo & Octave
     if (pad == 0) {
         if (_is_to_touched) {
@@ -348,39 +359,103 @@ void StringUI::_on_pad_release(uint16_t pad) {
 };
 
 #ifdef USB_MIDI
-void StringUI::_process_midi() {
+UI_COLD void StringUI::_process_midi() {
     _midi.Listen();
     while(_midi.HasEvents()) {
         auto msg = _midi.PopEvent();
         switch(msg.type) {
             case SystemRealTime: {
-                switch (msg.srt_type) {
-                    case TimingClock: {
-                        _string.PushExternalClockPulse();
-                    }
-                    break;
-                    default: break;
+                if (msg.srt_type == TimingClock) {
+                    _string.PushExternalClockPulse();
                 }
             }
             break;
-            // TODO: unlike Bass, the string engine's NoteOn/NoteOff take a
-            // scale-degree index (0..7), not a chromatic MIDI note number,
-            // so incoming NoteOn/NoteOff messages aren't forwarded here.
+
+            case NoteOn: {
+                auto n = msg.AsNoteOn();
+                _string.MidiNoteOn(n.channel, n.note, n.velocity);
+            }
+            break;
+
+            case NoteOff: {
+                auto n = msg.AsNoteOff();
+                _string.MidiNoteOff(n.channel, n.note);
+            }
+            break;
+
+            case PitchBend: {
+                auto pb = msg.AsPitchBend();
+                _string.MidiPitchBend(pb.channel, static_cast<float>(pb.value) / 8192.0f);
+            }
+            break;
+
+            case ChannelPressure: {
+                auto cp = msg.AsChannelPressure();
+                _string.MidiChannelPressure(cp.channel, norm(cp.pressure));
+            }
+            break;
+
+            case PolyphonicKeyPressure: {
+                auto pkp = msg.AsPolyphonicKeyPressure();
+                _string.MidiPolyPressure(pkp.channel, pkp.note, norm(pkp.pressure));
+            }
+            break;
+
+            case ChannelMode: {
+                if (msg.cm_type == AllNotesOff || msg.cm_type == AllSoundOff) {
+                    _string.Reset();
+                } else if (msg.cm_type == ResetAllControllers) {
+                    _string.ResetMidiControllers();
+                }
+            }
+            break;
+
             case ControlChange: {
                 auto ctrl_msg = msg.AsControlChange();
+                uint8_t ch = ctrl_msg.channel & 0x0F;
+                uint8_t zone = (ch == 0) ? 0 : 1;
                 auto num = ctrl_msg.control_number;
                 auto norm_value = norm(ctrl_msg.value);
-                if (num == 70) { _brightness_value.Set(norm_value); _string.SetBrightness(norm_value); }         // brightness
-                else if (num == 71) { _transp_value.Set(norm_value); _string.SetTransp(norm_value); }       // transpose
-                else if (num == 72) { _structure_value.Set(norm_value); _string.SetStructure(norm_value); }    // structure
-                else if (num == 73) { _pattern_value.Set(norm_value); _string.SetPattern(norm_value); }        // pattern
-                else if (num == 74) { _note_chance_value.Set(norm_value); _string.SetHumanNoteChance(norm_value); } // note randomization
-                else if (num == 75) { _human_string_value.Set(norm_value); _string.SetHumanStringChance(norm_value); } // string randomization
-                else if (num == 76) { _damping_value.Set(norm_value); _string.SetDamping(norm_value); }      // damping
-                else if (num == 77) { _verb_value.Set(norm_value); _string.SetReverbMix(norm_value); }          // reverb
-                else if (num == 78) { _shift_value.Set(norm_value); _string.SetPatternShift(norm_value); }      // pattern shift
-                else if (num == 79) { _drive_value.Set(norm_value); _string.SetDrive(norm_value); }        // drive
-                else if (num == 123) { _string.Reset(); }
+
+                switch (num) {
+                    case 1:
+                    case 2:
+                    case 11:
+                        if (ch == 0) _string.SetMidiBowCC(norm_value);
+                        break;
+                    case 6:
+                        if (_rpn_msb[zone] == 0 && _rpn_lsb[zone] == 0) {
+                            _string.SetMidiBendRange(ch, ctrl_msg.value);
+                        }
+                        break;
+                    case 64:
+                        _string.SetMidiSustain(ctrl_msg.value >= 64);
+                        break;
+                    case 70: _brightness_value.Set(norm_value); _string.SetBrightness(norm_value); break;
+                    case 71: _transp_value.Set(norm_value); _string.SetTransp(norm_value); break;
+                    case 72: _structure_value.Set(norm_value); _string.SetStructure(norm_value); break;
+                    case 73: _pattern_value.Set(norm_value); _string.SetPattern(norm_value); break;
+                    case 74:
+                        if (ch == 0) {
+                            _note_chance_value.Set(norm_value);
+                            _string.SetHumanNoteChance(norm_value);
+                        } else {
+                            // MPE Y-axis (Slide) modulates per-voice brightness on Ch 2..16.
+                            _string.MidiChannelSlide(ch, norm_value);
+                        }
+                        break;
+                    case 75: _human_string_value.Set(norm_value); _string.SetHumanStringChance(norm_value); break;
+                    case 76: _damping_value.Set(norm_value); _string.SetDamping(norm_value); break;
+                    case 77: _verb_value.Set(norm_value); _string.SetReverbMix(norm_value); break;
+                    case 78: _shift_value.Set(norm_value); _string.SetPatternShift(norm_value); break;
+                    case 79: _drive_value.Set(norm_value); _string.SetDrive(norm_value); break;
+                    case 80:
+                        if (ch == 0) _string.SetMidiDampenCC(norm_value);
+                        break;
+                    case 100: _rpn_lsb[zone] = ctrl_msg.value; break;
+                    case 101: _rpn_msb[zone] = ctrl_msg.value; break;
+                    default: break;
+                }
             }
             break;
 
