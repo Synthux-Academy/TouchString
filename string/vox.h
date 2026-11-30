@@ -273,6 +273,7 @@ public:
     _strike_gain { 1.f },
     _freq_scale { 1.f },
     _remaining_impulse { 0 },
+    _impulse_inv_len { 1.f },
     _is_bowing { false },
     _bow_pressure { 0.f },
     _bow_env { 0.f },
@@ -352,7 +353,9 @@ public:
     _update_freq_internal(freq);
 
     _remaining_impulse = static_cast<size_t>(1.0f / _f0);
+    if (_remaining_impulse < 1) _remaining_impulse = 1;
     if (_remaining_impulse > 1024) _remaining_impulse = 1024;
+    _impulse_inv_len = 1.0f / static_cast<float>(_remaining_impulse);
     _is_active = true;
     _silent_samples = 0;
     _last_string_out = 0.f;
@@ -482,7 +485,11 @@ public:
     float exc = 0.f;
 
     if (_remaining_impulse > 0) {
-      exc += noise * (_strike_gain * 0.70f);
+      float t = 1.0f - static_cast<float>(_remaining_impulse) * _impulse_inv_len;
+      float win = (t < 0.5f) ? (2.0f * t) : (2.0f * (1.0f - t));
+      float body = (t < 0.5f ? 1.0f : -1.0f) * win;
+      float shaped = noise * 0.65f * (0.40f + 0.60f * win) + body * 0.30f;
+      exc += shaped * (_strike_gain * 0.75f);
       _remaining_impulse--;
     }
 
@@ -586,6 +593,7 @@ private:
   float _strike_gain;
   float _freq_scale;
   size_t _remaining_impulse;
+  float _impulse_inv_len;
 
   bool  _is_bowing;
   float _bow_pressure;

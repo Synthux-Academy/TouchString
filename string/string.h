@@ -204,6 +204,7 @@ private:
   uint8_t _human_string_chance;
   float _volume;
   float _soft_scale;
+  float _bus_env;
   bool _is_arp_on;
   int _exciter_mode;
   float _input_volume;
