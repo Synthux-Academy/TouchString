@@ -16,12 +16,19 @@ public:
 
   void Init(float sample_rate) {
     sample_rate_ = sample_rate;
+    float r_dc = 1.0f - 10.0f / sample_rate_;
+    dc_k_ = (1.0f - r_dc) / (1.0f + r_dc);
     frequency_ = 440.f / sample_rate_;
     non_linearity_amount_ = 0.5f;
+    is_dispersion_ = false;
+    use_allpass_ = false;
+    ap_delay_int_ = 0;
     brightness_ = 0.5f;
     damping_ = 0.5f;
     damping_ratio_ = 1.0f;
-    damping_compensation_ = 1.0f;
+    delay_ = 100.f;
+    compensated_delay_ = 100.f;
+    main_delay_ = 100.f;
     rand_seed_ = 123456789u;
 
     string_.Init();
@@ -62,6 +69,7 @@ public:
       non_linearity_amount_ = daisysp::fclamp(non_linearity_amount, 0.f, 1.f);
     }
     _update_non_linearity();
+    _update_allpass();
   }
 
   void SetBrightness(float brightness) {
@@ -79,7 +87,6 @@ public:
     if (src_phase_ > 1.0f) {
       src_phase_ -= 1.0f;
 
-      float delay = delay_ * damping_compensation_;
       float s = 0.0f;
 
       if (is_dispersion_) {
@@ -87,21 +94,18 @@ public:
         float noise = static_cast<float>(static_cast<int32_t>(rand_seed_)) * (1.0f / 2147483648.0f) * 0.5f;
         daisysp::fonepole(dispersion_noise_, noise, noise_filter_);
         float mod = daisysp::fclamp(1.0f + dispersion_noise_ * noise_amount_, 0.90f, 1.10f);
-        delay *= mod;
-        delay = daisysp::fclamp(delay, 4.0f, static_cast<float>(kDelayLineSize - 4));
 
-        float ap_delay = delay * stretch_point_;
-        float main_delay = delay - ap_delay * (0.408f - stretch_point_ * 0.308f) * stretch_correction_;
-        if (ap_delay >= 4.0f && main_delay >= 4.0f) {
+        if (use_allpass_) {
+          float main_delay = daisysp::fclamp(main_delay_ * mod, 4.0f, static_cast<float>(kDelayLineSize - 4));
           s = string_.Read(main_delay);
-          s = stretch_.Allpass(s, ap_delay, ap_gain_);
+          s = stretch_.Allpass(s, ap_delay_int_, ap_gain_);
         } else {
+          float delay = daisysp::fclamp(compensated_delay_ * mod, 4.0f, static_cast<float>(kDelayLineSize - 4));
           s = string_.ReadHermite(delay);
         }
       } else {
         float mod = daisysp::fclamp(1.0f - curved_bridge_ * bridge_curving_, 0.90f, 1.10f);
-        delay *= mod;
-        delay = daisysp::fclamp(delay, 4.0f, static_cast<float>(kDelayLineSize - 4));
+        float delay = daisysp::fclamp(compensated_delay_ * mod, 4.0f, static_cast<float>(kDelayLineSize - 4));
         s = string_.ReadHermite(delay);
         float value = daisysp::fclamp(fabsf(s) - 0.025f, 0.0f, 1.0f);
         float sign = s > 0.0f ? 1.0f : -1.5f;
@@ -157,7 +161,6 @@ private:
     }
 
     damping_ratio_ = powf(2.f, damping_cutoff * daisysp::kOneTwelfth);
-    damping_compensation_ = 1.f - 2.f * atanf(1.f / damping_ratio_) / (TWOPI_F);
 
     _update_pitch();
   }
@@ -179,8 +182,38 @@ private:
     }
     iir_damping_filter_.SetFrequency(damping_f);
 
-    stretch_correction_ = (160.0f / sample_rate_) * delay_;
-    stretch_correction_ = daisysp::fclamp(stretch_correction_, 1.f, 2.1f);
+    // Compensate the exact phase delay of the 1-pole TPT lowpass and DcBlock at f0.
+    float freq_loop = 1.0f / delay_;
+    float w0 = TWOPI_F * freq_loop;
+    float tan_f = tanf(PI_F * freq_loop);
+    float tan_fc = tanf(PI_F * damping_f);
+    float lp_phase = atanf(tan_f / tan_fc);
+    float dc_phase = atanf(dc_k_ / tan_f);
+    float filter_delay = (lp_phase - dc_phase) / w0;
+    compensated_delay_ = daisysp::fclamp(delay_ - filter_delay, 4.0f, static_cast<float>(kDelayLineSize - 4));
+
+    _update_allpass();
+  }
+
+  void _update_allpass() {
+    use_allpass_ = false;
+    main_delay_ = compensated_delay_;
+    if (!is_dispersion_) return;
+
+    size_t ap_m = static_cast<size_t>(compensated_delay_ * stretch_point_);
+    if (ap_m >= kDelayLineSize / 4) ap_m = kDelayLineSize / 4 - 1;
+    if (ap_m < 4) return;
+
+    // Subtract the exact fundamental phase delay of the integer-delay dispersion allpass.
+    float w0 = TWOPI_F / delay_;
+    float theta = w0 * static_cast<float>(ap_m);
+    float ap_phase = theta - 2.0f * atanf((-ap_gain_ * sinf(theta)) / (1.0f - ap_gain_ * cosf(theta)));
+    float md = compensated_delay_ - ap_phase / w0;
+    if (md >= 4.0f) {
+      ap_delay_int_ = ap_m;
+      main_delay_ = md;
+      use_allpass_ = true;
+    }
   }
 
   daisysp::DelayLine<float, kDelayLineSize>     string_;
@@ -204,11 +237,14 @@ private:
   uint32_t rand_seed_;
 
   float delay_;
+  float compensated_delay_;
+  float main_delay_;
+  size_t ap_delay_int_;
+  bool  use_allpass_;
+  float dc_k_;
   float src_ratio_;
   float damping_ratio_;
-  float damping_compensation_;
   float stretch_point_;
-  float stretch_correction_;
   float noise_amount_;
   float noise_filter_;
   float bridge_curving_;
