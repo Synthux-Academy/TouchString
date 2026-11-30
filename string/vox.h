@@ -82,6 +82,12 @@ public:
     _update_damping_and_brightness();
   }
 
+  void SetBrightnessAndDamping(float brightness, float damping) {
+    brightness_ = daisysp::fclamp(brightness, 0.f, 1.f);
+    damping_ = daisysp::fclamp(damping, 0.f, 1.f);
+    _update_damping_and_brightness();
+  }
+
   float Process(const float in) {
     src_phase_ += src_ratio_;
     if (src_phase_ > 1.0f) {
@@ -185,10 +191,12 @@ private:
     // Compensate the exact phase delay of the 1-pole TPT lowpass and DcBlock at f0.
     float freq_loop = 1.0f / delay_;
     float w0 = TWOPI_F * freq_loop;
-    float tan_f = tanf(PI_F * freq_loop);
+    float x = PI_F * freq_loop;
+    float x2 = x * x;
+    float tan_f = x * (1.0f + x2 * (0.3333333f + x2 * 0.1333333f));
     float tan_fc = tanf(PI_F * damping_f);
     float lp_phase = atanf(tan_f / tan_fc);
-    float dc_phase = atanf(dc_k_ / tan_f);
+    float dc_phase = dc_k_ / tan_f;
     float filter_delay = (lp_phase - dc_phase) / w0;
     compensated_delay_ = daisysp::fclamp(delay_ - filter_delay, 4.0f, static_cast<float>(kDelayLineSize - 4));
 
@@ -196,15 +204,21 @@ private:
   }
 
   void _update_allpass() {
-    use_allpass_ = false;
-    main_delay_ = compensated_delay_;
-    if (!is_dispersion_) return;
+    if (!is_dispersion_) {
+      use_allpass_ = false;
+      main_delay_ = compensated_delay_;
+      return;
+    }
 
     size_t ap_m = static_cast<size_t>(compensated_delay_ * stretch_point_);
     if (ap_m >= kDelayLineSize / 4) ap_m = kDelayLineSize / 4 - 1;
-    if (ap_m < 4) return;
+    if (ap_m < 4) {
+      use_allpass_ = false;
+      main_delay_ = compensated_delay_;
+      return;
+    }
 
-    // Subtract the exact fundamental phase delay of the integer-delay dispersion allpass.
+    // Compute in locals before updating state so an audio ISR preemption never sees a half-written toggle.
     float w0 = TWOPI_F / delay_;
     float theta = w0 * static_cast<float>(ap_m);
     float ap_phase = theta - 2.0f * atanf((-ap_gain_ * sinf(theta)) / (1.0f - ap_gain_ * cosf(theta)));
@@ -213,6 +227,9 @@ private:
       ap_delay_int_ = ap_m;
       main_delay_ = md;
       use_allpass_ = true;
+    } else {
+      use_allpass_ = false;
+      main_delay_ = compensated_delay_;
     }
   }
 
@@ -263,6 +280,7 @@ public:
     _target_aftertouch { 0.f },
     _aftertouch_baseline { 0.5f },
     _aftertouch_lockout { 0 },
+    _freq_update_cnt { 0 },
     _f0 { 0.005f },
     _brightness { 0.5f },
     _structure { 0.5f },
@@ -462,7 +480,12 @@ public:
     if (fabsf(_target_freq - _current_freq) > 0.01f) {
       float slew = _is_bowing ? 0.0025f : 0.02f;
       _current_freq += (_target_freq - _current_freq) * slew;
-      _update_freq_internal(_current_freq);
+      // Update waveguide pitch every 16 samples (3 kHz) to keep multi-voice slews well within the 1 ms ISR budget.
+      if ((++_freq_update_cnt & 15) == 0) {
+        _update_freq_internal(_current_freq);
+      }
+    } else {
+      _freq_update_cnt = 0;
     }
 
     float target_bow = _is_bowing ? _bow_pressure : 0.f;
@@ -472,7 +495,7 @@ public:
       _bow_env = 0.f;
     }
 
-    if (fabsf(_bow_env - _last_bow_update) > 0.02f) {
+    if (fabsf(_bow_env - _last_bow_update) > 0.03f) {
       _last_bow_update = _bow_env;
       _update_bright_ratio();
       _update_filter();
@@ -550,8 +573,7 @@ private:
     float b = _brightness;
     float eff_b = b + 0.30f * eff_accent * (1.f - b);
     float eff_d = _damping + 0.20f * eff_accent * (1.f - _damping);
-    _string.SetBrightness(daisysp::fclamp(eff_b, 0.f, 0.95f));
-    _string.SetDamping(daisysp::fclamp(eff_d, 0.f, 0.95f));
+    _string.SetBrightnessAndDamping(daisysp::fclamp(eff_b, 0.f, 0.95f), daisysp::fclamp(eff_d, 0.f, 0.95f));
   }
 
   __attribute__((noinline)) void _update_freq_internal(float freq) {
@@ -583,6 +605,7 @@ private:
   float _target_aftertouch;
   float _aftertouch_baseline;
   uint32_t _aftertouch_lockout;
+  uint8_t _freq_update_cnt;
   float _f0;
   float _brightness;
   float _structure;

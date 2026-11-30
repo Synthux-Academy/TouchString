@@ -14,9 +14,9 @@ _ext_pulses_consumed  { 0 },
 _blocks_since_ext_pulse { 0 },
 _ext_timeout_blocks   { 1000 },
 _is_clock_started     { false },
-_brightness           { 0.f },
-_structure            { 0.f },
-_damping              { 0.f },
+_brightness           { 0.5f },
+_structure            { 0.5f },
+_damping              { 0.5f },
 _human_note_chance    { 0 },
 _human_string_chance  { 0 },
 _volume               { 1.f },
@@ -124,7 +124,9 @@ void String::SetScaleIndex(const uint8_t index) {
 }
 
 void String::SetTransp(const float value) {
-  _trans_mult = _scale.TransMult(value);
+  float new_mult = _scale.TransMult(value);
+  if (fabsf(new_mult - _trans_mult) < 0.0005f) return;
+  _trans_mult = new_mult;
   for (size_t i = 0; i < kVoicesCount; i++) {
     _vox[i].SetMult(_trans_mult);
   }
@@ -155,6 +157,7 @@ void String::SetDampenPad(const bool active, const float pressure) {
 }
 
 void String::SetBrightness(const float value) {
+  if (fabsf(value - _brightness) < 0.0005f) return;
   _brightness = value;
   for (size_t i = 0; i < kVoicesCount; i++) {
     _vox[i].SetBrightness(daisysp::fclamp(value + _bright_offset[i], 0.f, 1.f));
@@ -162,6 +165,7 @@ void String::SetBrightness(const float value) {
 }
 
 void String::SetStructure(const float value) {
+  if (fabsf(value - _structure) < 0.0005f) return;
   _structure = value;
   for (size_t i = 0; i < kVoicesCount; i++) {
     _vox[i].SetStructure(daisysp::fclamp(value + _struct_offset[i], 0.f, 1.f));
@@ -169,7 +173,9 @@ void String::SetStructure(const float value) {
 }
 
 void String::SetDamping(const float value) {
-  _damping = value * .7f;
+  float new_d = value * .7f;
+  if (fabsf(new_d - _damping) < 0.0005f) return;
+  _damping = new_d;
   _update_damping();
 }
 
@@ -381,8 +387,8 @@ void String::Process(const float * const *in, float **out, size_t size) {
         sum_l += s * kPanL[v];
         sum_r += s * kPanR[v];
       }
-      sum_l *= 0.65f;
-      sum_r *= 0.65f;
+      sum_l *= 0.52f;
+      sum_r *= 0.52f;
     }
 
     // Acoustic wooden body soundboard formant resonance (~310 Hz)
@@ -395,13 +401,13 @@ void String::Process(const float * const *in, float **out, size_t size) {
     sum_r = _dc_block_r.Process(sum_r);
 
     // Smooth bus headroom leveler before overdrive so sustained chords and
-    // loud plucks stay below hard clipping without reducing single notes.
+    // simultaneous chord strikes stay below hard clipping without reducing single notes.
     float peak = fmaxf(fabsf(sum_l), fabsf(sum_r));
-    float env_coeff = (peak > _bus_env) ? 0.015f : 0.0004f;
+    float env_coeff = (peak > _bus_env) ? 0.08f : 0.0004f;
     _bus_env += (peak - _bus_env) * env_coeff;
-    constexpr float kBusKnee = 0.55f;
+    constexpr float kBusKnee = 0.35f;
     if (_bus_env > kBusKnee) {
-      float bus_gain = (kBusKnee + (_bus_env - kBusKnee) * 0.25f) / _bus_env;
+      float bus_gain = (kBusKnee + (_bus_env - kBusKnee) * 0.12f) / _bus_env;
       sum_l *= bus_gain;
       sum_r *= bus_gain;
     }
