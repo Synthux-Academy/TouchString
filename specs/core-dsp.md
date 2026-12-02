@@ -71,7 +71,7 @@ Pan law tables (`kPanL/kPanR`) map pads left→right: v0 far L, v1 mid L, v2 cen
 A voice goes inactive after 2400 consecutive samples (50 ms) with `|out| < 5e-5` and no impulse/bow/ext input; inactive voices return 0 without computing. Any `|ext_in| > 1e-4`, `NoteOn`, `SetSustain(true)` or bow pressure > 0.001 reactivates. `FastString` resets itself on NaN/Inf.
 
 ### 3.8 `FastString`
-Delay line 1024 samples (+ 256 all-pass stretch line). Damping cutoff (semitones above f0) = `min(12 + d²·60 + b·24, 84)`; `d ≥ 0.95` ramps toward infinite sustain. Low notes whose period exceeds 1020 samples (< ~47 Hz) run with sample-rate conversion (`src_ratio_ < 1`) and linear crossfade. Coefficients are precomputed in `_update_*` on change — keep `powf/atanf` out of the per-sample path.
+Delay line 1024 samples (+ 256 all-pass stretch line). Damping cutoff (semitones above f0) = `min(12 + d²·60 + b·24, 84)`; `d ≥ 0.95` ramps toward infinite sustain. Low notes whose period exceeds 1020 samples (< ~47 Hz) run with sample-rate conversion (`src_ratio_ < 1`) and linear crossfade. Loop delay is compensated for the exact fundamental phase delay of the 1-pole TPT damping filter, `DcBlock` phase lead, and the integer-delay dispersion all-pass filter. Coefficients and compensated delays are precomputed in `_update_*` on change so `powf/atanf/sinf/cosf` stay out of the per-sample path.
 
 ## 4. Engine behaviour (`String`)
 

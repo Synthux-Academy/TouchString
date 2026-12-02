@@ -17,7 +17,7 @@ bool Pads::ReadBurst(uint8_t start_reg, uint8_t* buffer, uint16_t size) {
     return (_i2c.ReceiveBlocking(kMpr121Addr, buffer, size, 10) == I2CHandle::Result::OK);
 }
 
-void Pads::Init(DaisySeed& hw) {
+void Pads::_init_i2c() {
     I2CHandle::Config i2c_conf;
     i2c_conf.mode = I2CHandle::Config::Mode::I2C_MASTER;
     i2c_conf.periph = I2CHandle::Config::Peripheral::I2C_1;
@@ -25,18 +25,21 @@ void Pads::Init(DaisySeed& hw) {
     i2c_conf.pin_config.scl = Pin(PORTB, 8);
     i2c_conf.pin_config.sda = Pin(PORTB, 9);
     _i2c.Init(i2c_conf);
+}
 
-    // Soft reset
+void Pads::_configure_mpr121() {
+    // Soft reset and clear any latched over-current fault (OVCF)
     WriteRegister(0x80, 0x63);
     System::Delay(5);
+    WriteRegister(0x01, 0x80);
 
     // Stop mode to configure registers
     WriteRegister(0x5E, 0x00);
 
     // Touch and Release thresholds for all 12 electrodes
     for (uint8_t i = 0; i < 12; i++) {
-        WriteRegister(0x41 + i * 2, 6); // ELEx Touch threshold
-        WriteRegister(0x42 + i * 2, 3); // ELEx Release threshold
+        WriteRegister(0x41 + i * 2, 10); // ELEx Touch threshold
+        WriteRegister(0x42 + i * 2, 4);  // ELEx Release threshold
     }
 
     // Baseline Filter Configuration (NXP AN3891)
@@ -80,27 +83,74 @@ void Pads::Init(DaisySeed& hw) {
     System::Delay(80);
 }
 
-void Pads::Recalibrate() {
-    WriteRegister(0x5E, 0x00);
-    System::Delay(5);
-    WriteRegister(0x5E, 0x8C);
-    System::Delay(80);
+void Pads::_release_all_pads() {
+    uint16_t prev = _state;
     _state = 0;
-    for (size_t i = 0; i < 12; i++) {
+    for (uint16_t i = 0; i < 12; i++) {
         _pressure[i] = 0.0f;
         _velocity[i] = 0.0f;
         _debounce_cnt[i] = 0;
         _strike_window[i] = 0;
         _strike_peak_delta[i] = 0;
         _release_lockout[i] = 0;
+        if ((prev & (1u << i)) && _on_release) {
+            _on_release(i);
+        }
     }
+}
+
+void Pads::Init(DaisySeed& hw) {
+    (void)hw;
+    _init_i2c();
+    _configure_mpr121();
+}
+
+void Pads::Recalibrate() {
+    _release_all_pads();
+    WriteRegister(0x5E, 0x00);
+    System::Delay(5);
+    WriteRegister(0x5E, 0x8C);
+    System::Delay(80);
 }
 
 void Pads::Process() {
     uint8_t raw[42];
     if (!ReadBurst(0x00, raw, 42)) {
+        // Recover from stuck I2C bus or USB power glitch after 5 consecutive failures (~20 ms).
+        if (++_i2c_fail_cnt >= 5) {
+            _i2c_fail_cnt = 0;
+            _release_all_pads();
+            _init_i2c();
+            _configure_mpr121();
+        }
         return;
     }
+    _i2c_fail_cnt = 0;
+
+    // MPR121 sets bit 7 of reg 0x01 (OVCF) and enters Stop Mode on an over-current fault.
+    if ((raw[1] & 0x80) != 0) {
+        _release_all_pads();
+        _configure_mpr121();
+        return;
+    }
+
+    // Detect brownout reset into Stop Mode (all baselines and filtered values read 0).
+    bool all_zero = true;
+    for (uint8_t i = 0; i < 12; i++) {
+        if (raw[0x1E + i] != 0 || raw[4 + i * 2] != 0 || (raw[4 + i * 2 + 1] & 0x03) != 0) {
+            all_zero = false;
+            break;
+        }
+    }
+    if (all_zero) {
+        if (++_zero_frame_cnt >= 5) {
+            _zero_frame_cnt = 0;
+            _release_all_pads();
+            _configure_mpr121();
+        }
+        return;
+    }
+    _zero_frame_cnt = 0;
 
     uint16_t raw_state = (static_cast<uint16_t>(raw[1] & 0x0F) << 8) | raw[0];
 
@@ -116,9 +166,9 @@ void Pads::Process() {
         int32_t delta = static_cast<int32_t>(base) - static_cast<int32_t>(filt);
         if (delta < 0) delta = 0;
 
-        // Anti-stuck guard: if measured delta has fallen below release threshold (< 3),
+        // Anti-stuck guard: if measured delta has fallen below release threshold (< 4),
         // enforce raw_touched = false regardless of transient hardware register lag.
-        if (delta < 3) {
+        if (delta < 4) {
             raw_touched = false;
         }
 
@@ -151,7 +201,7 @@ void Pads::Process() {
 
         if (is_touched) {
             float target_p = 0.0f;
-            if (delta >= 6) {
+            if (delta >= 8) {
                 float effective_max = _pad_max_delta[i] - 5.0f;
                 if (effective_max < 30.0f) effective_max = 30.0f;
 
@@ -191,7 +241,7 @@ void Pads::Process() {
         } else {
             if (_strike_window[i] > 0) {
                 _strike_window[i] = 0;
-                if (_strike_peak_delta[i] >= 6 && _release_lockout[i] == 0) {
+                if (_strike_peak_delta[i] >= 12 && _release_lockout[i] == 0) {
                     float effective_max = _pad_max_delta[i] - 5.0f;
                     if (effective_max < 30.0f) effective_max = 30.0f;
 
@@ -211,7 +261,8 @@ void Pads::Process() {
 
             if (state_changed && !raw_touched) {
                 _pressure[i] = 0.0f;
-                _release_lockout[i] = 3;
+                // 8 ticks (~32 ms) suppresses finger-lift capacitive bounce retriggers.
+                _release_lockout[i] = 8;
                 if (_on_release) _on_release(i);
             }
         }
