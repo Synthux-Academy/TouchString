@@ -32,6 +32,12 @@ public:
     _is_ext_sync_pad_held { false }
      {
          _hold_ticks.fill(0);
+         #ifdef USB_MIDI
+         _rpn_msb[0] = 0x7F;
+         _rpn_msb[1] = 0x7F;
+         _rpn_lsb[0] = 0x7F;
+         _rpn_lsb[1] = 0x7F;
+         #endif
      }
 
     ~StringUI() {}
@@ -136,6 +142,8 @@ private:
 
     #ifdef USB_MIDI
     daisy::MidiUsbHandler _midi;
+    uint8_t _rpn_msb[2];
+    uint8_t _rpn_lsb[2];
     void _process_midi();
     #endif
 

@@ -1,86 +1,130 @@
 #pragma once
 
-#include <functional>
-#include <bitset>
+#include <array>
+#include <cstdint>
 
 namespace synthux {
 
 template<uint8_t note_count>
 class Latch {
 public:
-    Latch() {
-        _note_on.reset();
-        _note_hold.reset();
+    using OnNoteOnFn  = void (*)(void*, uint8_t, uint8_t);
+    using OnNoteOffFn = void (*)(void*, uint8_t);
+
+    Latch():
+        _ctx { nullptr },
+        _on_note_on { nullptr },
+        _on_note_off { nullptr },
+        _on { false }
+    {
+        clear();
     }
     ~Latch() = default;
 
     bool on() const { return _on; }
-    bool is_held(const uint8_t num) const { return num < note_count && _note_hold.test(num); }
 
-    void clear() {
-        _note_on.reset();
-        _note_hold.reset();
+    bool is_held(const uint8_t num) const {
+        for (const auto& s : _slots) {
+            if (s.note == num) return true;
+        }
+        return false;
     }
 
-    void set_on(const bool on) { 
+    void clear() {
+        for (auto& s : _slots) {
+            s.note = kEmpty;
+            s.vel  = 127;
+            s.down = false;
+        }
+    }
+
+    void set_on(const bool on) {
         auto was_on = _on;
         _on = on;
         if (was_on && !on) {
-            for (uint8_t i = 0; i < _note_hold.size(); i++) {
-                if (_note_hold.test(i) && !_note_on.test(i)) {
-                    if (_on_note_off) _on_note_off(i);
-                    _note_hold.reset(i);
-                }
-            }  
-        }
-    }
-
-    void note_on(const uint8_t num)
-    { 
-        _note_on.set(num);
-
-        if (_note_on != _note_hold) {
-            for (uint8_t note = 0; note < note_count; note ++) {
-                if (_note_hold.test(note) && !_note_on.test(note)) {
-                    if (_on_note_off) _on_note_off(note);
-                    _note_hold.reset(note);
+            for (auto& s : _slots) {
+                if (s.note != kEmpty && !s.down) {
+                    uint8_t n = s.note;
+                    s.note = kEmpty;
+                    if (_on_note_off) _on_note_off(_ctx, n);
                 }
             }
         }
+    }
 
-        if (!_note_hold.test(num)) {
-            if (_on_note_on) _on_note_on(num);
-            _note_hold.set(num);
+    void note_on(const uint8_t num, const uint8_t vel = 127) {
+        // Release latched notes that are no longer physically held when starting a new chord.
+        for (auto& s : _slots) {
+            if (s.note != kEmpty && !s.down && s.note != num) {
+                uint8_t n = s.note;
+                s.note = kEmpty;
+                if (_on_note_off) _on_note_off(_ctx, n);
+            }
+        }
+
+        for (auto& s : _slots) {
+            if (s.note == num) {
+                s.down = true;
+                s.vel  = vel;
+                return;
+            }
+        }
+
+        uint8_t free_idx = note_count;
+        for (uint8_t i = 0; i < note_count; i++) {
+            if (_slots[i].note == kEmpty) {
+                free_idx = i;
+                break;
+            }
+        }
+
+        if (free_idx == note_count) {
+            uint8_t evicted = _slots[0].note;
+            for (uint8_t i = 0; i + 1 < note_count; i++) {
+                _slots[i] = _slots[i + 1];
+            }
+            free_idx = note_count - 1;
+            _slots[free_idx].note = kEmpty;
+            if (_on_note_off && evicted != kEmpty) _on_note_off(_ctx, evicted);
+        }
+
+        _slots[free_idx] = { num, vel, true };
+        if (_on_note_on) _on_note_on(_ctx, num, vel);
+    }
+
+    void note_off(const uint8_t num) {
+        for (auto& s : _slots) {
+            if (s.note == num) {
+                s.down = false;
+                if (!_on) {
+                    s.note = kEmpty;
+                    if (_on_note_off) _on_note_off(_ctx, num);
+                }
+                return;
+            }
         }
     }
 
-    void note_off(const uint8_t num)
-    {
-        if (!_on) {
-            if (_on_note_off) _on_note_off(num);
-            _note_hold.reset(num);
-        }
-        _note_on.reset(num);
-    }
-
-    void set_on_note_on(std::function<void(uint8_t)> on_note_on)
-    {
+    void set_callbacks(void* ctx, OnNoteOnFn on_note_on, OnNoteOffFn on_note_off) {
+        _ctx = ctx;
         _on_note_on = on_note_on;
-    }
-    void set_on_note_off(std::function<void(uint8_t)> on_note_off)
-    {
         _on_note_off = on_note_off;
     }
 
-
 private:
-    std::function<void(uint8_t)> _on_note_on;
-    std::function<void(uint8_t)> _on_note_off;
+    static constexpr uint8_t kEmpty = 0xFE;
 
-    std::bitset<note_count> _note_hold;
-    std::bitset<note_count> _note_on;
-    
-    bool _on;
+    struct Slot {
+        uint8_t note;
+        uint8_t vel;
+        bool    down;
+    };
+
+    void*       _ctx;
+    OnNoteOnFn  _on_note_on;
+    OnNoteOffFn _on_note_off;
+    std::array<Slot, note_count> _slots;
+    bool        _on;
 };
 
 }

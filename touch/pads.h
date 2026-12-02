@@ -17,7 +17,7 @@ public:
         375.0f, 375.0f, 425.0f, 425.0f, 375.0f, 375.0f
     };
 
-    Pads(): _state { 0 } {
+    Pads(): _state { 0 }, _i2c_fail_cnt { 0 }, _zero_frame_cnt { 0 } {
         for (size_t i = 0; i < 12; i++) {
             _pressure[i] = 0.0f;
             _velocity[i] = 0.0f;
@@ -60,6 +60,9 @@ public:
 private:
     NOCOPY(Pads)
 
+    void _init_i2c();
+    void _configure_mpr121();
+    void _release_all_pads();
     void WriteRegister(uint8_t reg, uint8_t val);
     bool ReadBurst(uint8_t start_reg, uint8_t* buffer, uint16_t size);
 
@@ -67,6 +70,8 @@ private:
 
     daisy::I2CHandle _i2c;
     uint16_t _state;
+    uint8_t _i2c_fail_cnt;
+    uint8_t _zero_frame_cnt;
 
     std::array<float, 12> _pad_max_delta;
     std::array<float, 12> _pressure;

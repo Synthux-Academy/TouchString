@@ -84,21 +84,30 @@ The onboard LED provides rich visual feedback:
 - **Recalibration**: 3 rapid blinks confirm capacitive sensor baseline reset.
 
 ### MIDI
-TouchString appears as a USB MIDI device when connected via the Daisy Seed's USB port. It listens on all MIDI channels.
+TouchString appears as a USB MIDI device when connected via the Daisy Seed's USB port.
 
-| CC | Control |
-|---|---|
-| 70 | S30 **Brightness** |
-| 71 | S31 **Pitch** |
-| 72 | S32 **Timbre** |
-| 73 | S33 **Density** |
-| 74 | S34 **Notes** |
-| 75 | S35 **String** |
-| 76 | S37 **Damp** |
-| 77 | **Reverb Mix** (TO + S35) |
-| 78 | **Pattern Shift** (TO + S33) |
-| 79 | S36 **Drive / Volume** |
-| 123 | All Notes Off (stops all strings and clears the arpeggiator) |
+- **Chromatic Notes and Velocity**: Incoming `NoteOn` and `NoteOff` play chromatic pitches across all 7 voices (bypassing the pad scale) in Poly, Mono, Arp, Latch, Pluck, and Bow modes. Octave shifts on P00 and P02 apply to incoming MIDI notes.
+- **MPE (Lower Zone)**: Channel 1 is the global channel (±2 st pitch bend, global CCs). Channels 2–16 act as MPE member channels with per-voice pitch bend (±48 st default, or set via RPN 0), per-voice Channel Pressure (bow pressure in Bow and Pluck + Bow modes, vibrato in Pluck mode), and per-voice Slide CC 74 (per-voice Brightness offset). Polyphonic Key Pressure is also supported.
+- **External Bow and Dampen Control**: On Channel 1, CC 1 (Mod Wheel), CC 2 (Breath), or CC 11 (Expression) controls global bow pressure on held notes (both MIDI and touch pads). CC 80 controls global palm-mute and dampen (same as pad P01). CC 64 acts as a sustain pedal.
+
+| CC | Channel | Control |
+|---|---|---|
+| 1 / 2 / 11 | Ch 1 | **Bow Pressure** (Touché, breath, slider, or mod wheel) |
+| 64 | Any | **Sustain Pedal** |
+| 70 | Any | S30 **Brightness** |
+| 71 | Any | S31 **Pitch** |
+| 72 | Any | S32 **Timbre** |
+| 73 | Any | S33 **Density** |
+| 74 | Ch 1 | S34 **Notes** |
+| 74 | Ch 2–16 | **MPE Slide (Y)** → per-voice Brightness |
+| 75 | Any | S35 **String** |
+| 76 | Any | S37 **Damp** |
+| 77 | Any | **Reverb Mix** (TO + S35) |
+| 78 | Any | **Pattern Shift** (TO + S33) |
+| 79 | Any | S36 **Drive / Volume** |
+| 80 | Ch 1 | **Palm-Mute / Dampen** (P01) |
+| 121 | Any | Reset All Controllers |
+| 123 | Any | All Notes Off (stops all strings and clears the arpeggiator) |
 
 - **Soft Takeover**: A value set via MIDI CC is kept until the corresponding knob or fader is moved; from then on the physical control takes over again.
 - **MIDI Clock Sync**: Hold P10 + P03 to toggle external MIDI clock sync. When on, the arpeggiator follows incoming MIDI clock and starts on the next clock pulse; if the clock stops for more than a second, the pattern restarts with the next pulse.
