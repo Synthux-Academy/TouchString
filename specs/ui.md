@@ -132,7 +132,6 @@ A new pattern replaces the running one.
 
 ## 8. Known issues / discrepancies
 
-- README says "S37 (Hold TO: Reverb Mix)": not implemented — reverb is only on TO + S35.
 - Pressing TO (P10) as a modifier also counts as a tap; two TO presses 250–1500 ms apart change the tempo.
 - Modifier flags lag one tick behind pad callbacks; pressing TO/CH and a target pad in the same ~4 ms tick is treated as unmodified.
 - `Knobs` are initialised with `hw.AudioCallbackRate()` (1 kHz) but processed at ~250 Hz, so the `AnalogControl` slew is ~4× slower than its nominal 2 ms (harmless, but wrong if you rely on it).

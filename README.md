@@ -36,7 +36,7 @@ Polyphonic physical modeling string synthesizer for the Synthux Touch synthesize
 
 ### Faders
 - S36 (left) **Drive / Volume** | Pull down to soften plucks and fade to quiet mute; push up for warm overdrive (Hold TO: External Input Gain)
-- S37 (right) **Damp** | String sustain decay time (Hold TO: Reverb Mix)
+- S37 (right) **Damp** | String sustain decay time
 
 ### Switches
 - **Left Switch — Exciter Mode**
