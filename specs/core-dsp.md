@@ -45,7 +45,7 @@ Pan law tables (`kPanL/kPanR`) map pads left→right: v0 far L, v1 mid L, v2 cen
 `_base_freq` (target before bends) → `_target_freq` (with aftertouch bend / bow flatten) → `_current_freq` (slewed). Effective string freq = `clamp(_current_freq × _freq_mult, 20, 8000)`; `_freq_mult` is the global transpose.
 
 ### 3.2 Excitation sources (summed into `exc`)
-1. **Pluck burst** — on `NoteOn(freq, vel)`: white noise for `_remaining_impulse = min(1/f0, 1024)` samples (≈ one period) at amplitude `strike_gain × 0.70`, where `strike_gain = vel·(0.05 + 0.95·vel)·clamp(√(f/261.63), 0.6, 1.2)`. Also sets `_accent = clamp(0.04 + 0.9·vel, .02, .95)`.
+1. **Pluck burst** — on `NoteOn(freq, vel)`: for `_remaining_impulse = min(1/f0, 1024)` samples (≈ one period), `strike_gain × 0.75 × (0.65·noise·(0.4 + 0.6·win) ± 0.3·win)`. `win` is a triangle over the burst and the sign flips halfway. Here `strike_gain = vel·(0.05 + 0.95·vel)·clamp(√(f/261.63), 0.6, 1.2)`. Also sets `_accent = clamp(0.04 + 0.9·vel, .02, .95)`.
 2. **Bow** — `_bow_env` slews toward `_bow_pressure` (rise 0.004/sample, fall 0.008/sample). Stick-slip friction:
    `v_rel = bow_env − 0.6·last_out; friction = v_rel/(1+4.5·v_rel²); bow_force = (friction − static(bow_env))·bow_env·0.28·freq_scale` plus rosin noise `noise·bow_env·0.045·(0.3+|v_rel|)·freq_scale`. `freq_scale = clamp(√(220/f), 0.35, 1.4)`.
 3. **External input** — added directly (strings resonate sympathetically with audio in).
