@@ -30,7 +30,7 @@ The driver talks raw registers via `I2CHandle` (blocking, 10 ms timeout). `Touch
 | 0x80 | 0x63 | Soft reset (then 5 ms) |
 | 0x01 | 0x80 | Clear a latched over-current fault (OVCF) |
 | 0x5E | 0x00 | Stop mode for configuration |
-| 0x41+2i / 0x42+2i | 6 / 3 | Touch / release threshold, all 12 electrodes |
+| 0x41+2i / 0x42+2i | 10 / 4 | Touch / release threshold, all 12 electrodes |
 | 0x2B–0x2E | 1,1,0x0E,0 | Rising baseline filter (MHDR, NHDR, NCLR, FDLR) |
 | 0x2F–0x32 | 1,1,0x10,4 | Falling baseline filter (slow, so presses aren't absorbed) |
 | 0x33–0x35 | 0 | Touched baseline filter off |
@@ -49,17 +49,17 @@ The driver talks raw registers via `I2CHandle` (blocking, 10 ms timeout). `Touch
 Burst-read 42 bytes from reg 0x00: touch status (bytes 0–1), filtered data (10-bit, bytes 4–27), baselines (bytes 0x1E–0x29, `<<2`).
 
 For each pad `i`:
-1. `delta = max(0, baseline − filtered)`; `delta < 3` forces "not touched" (anti-stuck guard).
+1. `delta = max(0, baseline − filtered)`; `delta < 4` forces "not touched" (anti-stuck guard).
 2. **Touch onset** (hardware touched, was not, `release_lockout == 0`): mark touched immediately, open a **strike window** of 4 polls, start peak tracking.
-3. **Release**: needs 2 consecutive untouched polls (`_debounce_cnt`), then `pressure = 0`, `release_lockout = 3` polls, fire `on_release`.
-4. **Pressure** (while touched): `norm = clamp((delta − 5)/max(maxDelta[i] − 5, 30))`, `target = norm²` (0 if delta < 6). Inside strike window pressure = target; afterwards one-pole smoothing `p += (target − p)·0.40`. Untouched pressure decays with the same factor, snapping to 0 below 0.01.
+3. **Release**: needs 2 consecutive untouched polls (`_debounce_cnt`), then `pressure = 0`, `release_lockout = 8` polls (~32 ms), fire `on_release`.
+4. **Pressure** (while touched): `norm = clamp((delta − 5)/max(maxDelta[i] − 5, 30))`, `target = norm²` (0 if delta < 8). Inside strike window pressure = target; afterwards one-pole smoothing `p += (target − p)·0.40`. Untouched pressure decays with the same factor, snapping to 0 below 0.01.
 5. **Velocity & note-on**: the strike window ends after 4 polls, or early once `peak > 30` and delta has fallen 12 below peak. Then `n = clamp((peak − 5)/effmax)`, `velocity = clamp(0.35n + 0.65√n, 0.03, 1)` and `on_touch(i)` fires. ⇒ note-on latency is up to ~4 ticks (~16–20 ms) after contact, by design, to measure the strike.
-6. Very short taps (released before the window closes) still fire `on_touch` (if `peak ≥ 6`) followed by `on_release` in the same poll.
+6. Very short taps (released before the window closes) still fire `on_touch` (if `peak ≥ 12`) followed by `on_release` in the same poll.
 
 Accessors: `IsTouched(pad)`, `HasTouch()`, `Pressure(pad)` (0..1, squared curve), `Velocity(pad)` (latched at strike), `operator[]` = pressure. Callbacks are `std::function<void(uint16_t)>` set by `StringUI::Init` and are invoked synchronously inside `Process()` (main loop).
 
 ### 3.3 Calibration
-`Pads::kDefaultMaxDeltas` — per-pad delta treated as full pressure: 375 for most pads, **460 for P04**, **425 for P08/P09** (pad geometry differences). Tune here if a pad can't reach full velocity or saturates too early. Global sensitivity: touch/release thresholds (6/3) and the `delta < 3` / `delta >= 6` constants in `Process`.
+`Pads::kDefaultMaxDeltas` — per-pad delta treated as full pressure: 375 for most pads, **460 for P04**, **425 for P08/P09** (pad geometry differences). Tune here if a pad can't reach full velocity or saturates too early. Global sensitivity: touch/release thresholds (10/4) and the `delta < 4` / `delta >= 8` constants in `Process`.
 
 ### 3.4 Failure behaviour
 `Pads::Process` calls `_recover()` on any of these:

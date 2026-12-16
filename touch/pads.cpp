@@ -42,8 +42,8 @@ bool Pads::_configure_mpr121() {
 
     // Touch and Release thresholds for all 12 electrodes
     for (uint8_t i = 0; i < 12; i++) {
-        WriteRegister(0x41 + i * 2, 6); // ELEx Touch threshold
-        WriteRegister(0x42 + i * 2, 3); // ELEx Release threshold
+        WriteRegister(0x41 + i * 2, 10); // ELEx Touch threshold
+        WriteRegister(0x42 + i * 2, 4);  // ELEx Release threshold
     }
 
     // Baseline Filter Configuration (NXP AN3891)
@@ -182,9 +182,9 @@ void Pads::Process() {
         int32_t delta = static_cast<int32_t>(base) - static_cast<int32_t>(filt);
         if (delta < 0) delta = 0;
 
-        // Anti-stuck guard: if measured delta has fallen below release threshold (< 3),
+        // Anti-stuck guard: if measured delta has fallen below release threshold (< 4),
         // enforce raw_touched = false regardless of transient hardware register lag.
-        if (delta < 3) {
+        if (delta < 4) {
             raw_touched = false;
         }
 
@@ -217,7 +217,7 @@ void Pads::Process() {
 
         if (is_touched) {
             float target_p = 0.0f;
-            if (delta >= 6) {
+            if (delta >= 8) {
                 float effective_max = _pad_max_delta[i] - 5.0f;
                 if (effective_max < 30.0f) effective_max = 30.0f;
 
@@ -257,7 +257,7 @@ void Pads::Process() {
         } else {
             if (_strike_window[i] > 0) {
                 _strike_window[i] = 0;
-                if (_strike_peak_delta[i] >= 6 && _release_lockout[i] == 0) {
+                if (_strike_peak_delta[i] >= 12 && _release_lockout[i] == 0) {
                     float effective_max = _pad_max_delta[i] - 5.0f;
                     if (effective_max < 30.0f) effective_max = 30.0f;
 
@@ -277,7 +277,8 @@ void Pads::Process() {
 
             if (state_changed && !raw_touched) {
                 _pressure[i] = 0.0f;
-                _release_lockout[i] = 3;
+                // 8 polls (~32 ms) ignore the capacitive bounce of a lifting finger.
+                _release_lockout[i] = 8;
                 if (_on_release) _on_release(i);
             }
         }
