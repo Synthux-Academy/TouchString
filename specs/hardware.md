@@ -24,10 +24,11 @@ Knob index → name: `_knobs[0..7]` = S30..S37. S36 = left fader, S37 = right fa
 
 The driver talks raw registers via `I2CHandle` (blocking, 10 ms timeout). `Touch` also declares an unused `daisy::Mpr121I2C _mpr` and `_state`.
 
-### 3.1 Register setup (`Pads::Init`)
+### 3.1 Register setup (`Pads::_configure_mpr121`)
 | Reg | Value | Purpose |
 |---|---|---|
 | 0x80 | 0x63 | Soft reset (then 5 ms) |
+| 0x01 | 0x80 | Clear a latched over-current fault (OVCF) |
 | 0x5E | 0x00 | Stop mode for configuration |
 | 0x41+2i / 0x42+2i | 6 / 3 | Touch / release threshold, all 12 electrodes |
 | 0x2B–0x2E | 1,1,0x0E,0 | Rising baseline filter (MHDR, NHDR, NCLR, FDLR) |
@@ -38,11 +39,11 @@ The driver talks raw registers via `I2CHandle` (blocking, 10 ms timeout). `Touch
 | 0x5D | 0x51 | CONFIG2: CDT 1 µs, SFI 10, ESI 2 ms |
 | 0x7D/7E/7F | 200/130/180 | Auto-config USL / LSL / TL |
 | 0x7B/7C | 0xCB / 0x00 | Auto-config control |
-| 0x5E | 0x8C | Run: 12 electrodes, baseline tracking (then 80 ms) |
+| 0x5E | 0x8C | Run: 12 electrodes, baseline tracking (`Init` then waits 80 ms, recovery skips 20 polls) |
 
 `main()` then calls `touch.Process()` 40× with 3 ms delays to let baselines settle before the engine starts.
 
-`Pads::Recalibrate()` = ECR stop → 5 ms → ECR 0x8C → 80 ms, and clears all per-pad state (blocks the main loop ~85 ms; audio keeps running).
+`Pads::Recalibrate()` = ECR stop → 5 ms → ECR 0x8C → 80 ms. It first clears all per-pad state and fires `on_release` for held pads (blocks the main loop ~85 ms; audio keeps running).
 
 ### 3.2 Per-poll processing (`Pads::Process`, once per UI tick)
 Burst-read 42 bytes from reg 0x00: touch status (bytes 0–1), filtered data (10-bit, bytes 4–27), baselines (bytes 0x1E–0x29, `<<2`).
@@ -61,7 +62,17 @@ Accessors: `IsTouched(pad)`, `HasTouch()`, `Pressure(pad)` (0..1, squared curve)
 `Pads::kDefaultMaxDeltas` — per-pad delta treated as full pressure: 375 for most pads, **460 for P04**, **425 for P08/P09** (pad geometry differences). Tune here if a pad can't reach full velocity or saturates too early. Global sensitivity: touch/release thresholds (6/3) and the `delta < 3` / `delta >= 6` constants in `Process`.
 
 ### 3.4 Failure behaviour
-If the MPR121 doesn't ACK, `ReadBurst` returns false and `Process` returns without changes — pads are dead, and each failed read can block the main loop up to the 10 ms I2C timeout.
+`Pads::Process` calls `_recover()` on any of these:
+
+| Fault | Detection |
+|---|---|
+| No ACK or stuck bus | 5 consecutive failed reads |
+| Over-current (OVCF) | Reg 0x01 bit 7 set, acts on the first frame |
+| Brownout reset into Stop mode | 5 consecutive frames with all data and baselines at 0 |
+
+`_recover()` releases held pads (fires `on_release`), re-initialises I2C and the MPR121, then skips 20 polls (~80 ms) while baselines settle. If the attempt fails, or the next fault arrives before one good frame, it leaves the bus alone for 250 polls (~1 s) and tries again.
+
+Recovery runs in the main loop, so MIDI and knobs wait for it. After the first failed write the remaining register writes are skipped. A failed read or write can still block for up to the 10 ms I2C timeout.
 
 ## 4. Knobs ([touch/knobs.cpp](../touch/knobs.cpp))
 `AdcChannelConfig::InitSingle(A0..A7)`, `hw.adc.Init(cfg, 8)`, each wrapped in `daisy::AnalogControl` initialised with `hw.AudioCallbackRate()` (default 2 ms slew, no flip/invert). `hw.adc.Start()` is called in `Touch::Init`. `AnalogControl::Process()` is called from the UI loop (~250 Hz), not the audio callback — so the effective slew is slower than nominal. Values are 0..1, clockwise / up = 1.

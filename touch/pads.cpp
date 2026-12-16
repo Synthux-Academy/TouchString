@@ -7,7 +7,9 @@ using namespace daisy;
 
 void Pads::WriteRegister(uint8_t reg, uint8_t val) {
     uint8_t buf[2] = { reg, val };
-    _i2c.TransmitBlocking(kMpr121Addr, buf, 2, 10);
+    // A stuck bus costs 10 ms per write, so give up on the rest after the first failure.
+    if (!_bus_ok) return;
+    _bus_ok = _i2c.TransmitBlocking(kMpr121Addr, buf, 2, 10) == I2CHandle::Result::OK;
 }
 
 bool Pads::ReadBurst(uint8_t start_reg, uint8_t* buffer, uint16_t size) {
@@ -17,7 +19,7 @@ bool Pads::ReadBurst(uint8_t start_reg, uint8_t* buffer, uint16_t size) {
     return (_i2c.ReceiveBlocking(kMpr121Addr, buffer, size, 10) == I2CHandle::Result::OK);
 }
 
-void Pads::Init(DaisySeed& hw) {
+void Pads::_init_i2c() {
     I2CHandle::Config i2c_conf;
     i2c_conf.mode = I2CHandle::Config::Mode::I2C_MASTER;
     i2c_conf.periph = I2CHandle::Config::Peripheral::I2C_1;
@@ -25,10 +27,15 @@ void Pads::Init(DaisySeed& hw) {
     i2c_conf.pin_config.scl = Pin(PORTB, 8);
     i2c_conf.pin_config.sda = Pin(PORTB, 9);
     _i2c.Init(i2c_conf);
+}
 
-    // Soft reset
+bool Pads::_configure_mpr121() {
+    _bus_ok = true;
+
+    // Soft reset, then clear a latched over-current fault (OVCF)
     WriteRegister(0x80, 0x63);
     System::Delay(5);
+    WriteRegister(0x01, 0x80);
 
     // Stop mode to configure registers
     WriteRegister(0x5E, 0x00);
@@ -77,30 +84,89 @@ void Pads::Init(DaisySeed& hw) {
 
     // Run mode: 12 electrodes enabled, baseline tracking active
     WriteRegister(0x5E, 0x8C);
+    return _bus_ok;
+}
+
+void Pads::Init(DaisySeed& hw) {
+    (void)hw;
+    _init_i2c();
+    _configure_mpr121();
     System::Delay(80);
 }
 
 void Pads::Recalibrate() {
+    _release_all_pads();
+    _bus_ok = true;
     WriteRegister(0x5E, 0x00);
     System::Delay(5);
     WriteRegister(0x5E, 0x8C);
     System::Delay(80);
+}
+
+void Pads::_release_all_pads() {
+    uint16_t prev = _state;
     _state = 0;
-    for (size_t i = 0; i < 12; i++) {
+    for (uint16_t i = 0; i < 12; i++) {
         _pressure[i] = 0.0f;
         _velocity[i] = 0.0f;
         _debounce_cnt[i] = 0;
         _strike_window[i] = 0;
         _strike_peak_delta[i] = 0;
         _release_lockout[i] = 0;
+        if ((prev & (1u << i)) && _on_release) _on_release(i);
     }
 }
 
-void Pads::Process() {
-    uint8_t raw[42];
-    if (!ReadBurst(0x00, raw, 42)) {
+// Runs in the main loop, which also handles MIDI and knobs. Settling and retries
+// are counted in polls so a missing or shorted sensor cannot stall it.
+void Pads::_recover() {
+    _release_all_pads();
+    if (_is_recovering) {
+        // The last attempt did not produce a single good frame.
+        _is_recovering = false;
+        _holdoff = kRetryPolls;
         return;
     }
+    _init_i2c();
+    _is_recovering = _configure_mpr121();
+    _holdoff = _is_recovering ? kSettlePolls : kRetryPolls;
+}
+
+void Pads::Process() {
+    if (_holdoff > 0) {
+        _holdoff--;
+        return;
+    }
+
+    uint8_t raw[42];
+    if (!ReadBurst(0x00, raw, 42)) {
+        if (_i2c_fail_cnt < kFaultPolls) _i2c_fail_cnt++;
+        if (_i2c_fail_cnt >= kFaultPolls) _recover();
+        return;
+    }
+    _i2c_fail_cnt = 0;
+
+    // The MPR121 sets OVCF (reg 0x01 bit 7) and enters Stop mode on an over-current fault.
+    if ((raw[1] & 0x80) != 0) {
+        _recover();
+        return;
+    }
+
+    // After a brownout reset the chip is in Stop mode and all data and baselines read 0.
+    bool all_zero = true;
+    for (uint8_t i = 0; i < 12; i++) {
+        if (raw[0x1E + i] != 0 || raw[4 + i * 2] != 0 || (raw[4 + i * 2 + 1] & 0x03) != 0) {
+            all_zero = false;
+            break;
+        }
+    }
+    if (all_zero) {
+        if (_zero_frame_cnt < kFaultPolls) _zero_frame_cnt++;
+        if (_zero_frame_cnt >= kFaultPolls) _recover();
+        return;
+    }
+    _zero_frame_cnt = 0;
+    _is_recovering = false;
 
     uint16_t raw_state = (static_cast<uint16_t>(raw[1] & 0x0F) << 8) | raw[0];
 
