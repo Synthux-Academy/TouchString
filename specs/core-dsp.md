@@ -24,14 +24,15 @@ Constants: `String::kVoicesCount = 7`, `String::kNotesCount = 8` (arp/latch capa
 ```
 in L,R ──(L+R)/2 × _input_volume ──SoftLimit(×1.5)──┐  (only if _input_volume > 0.005)
                                                     │ ext × 0.40 fed into EVERY voice's exciter
-Poly:  Σ_v Vox[v].Process(ext) × kPanL/R[v]  × 0.65 ┤
+Poly:  Σ_v Vox[v].Process(ext) × kPanL/R[v]  × 0.52 ┤
 Mono:  Vox[0].Process(ext) × 0.7071 (both channels) ┘
    → body formant: x·0.76 + SVF(310 Hz, res 0.40).Band·0.24   (per channel)
    → DcBlock
+   → bus leveler: envelope of max(|L|,|R|), attack 0.08/sample, release 0.0004/sample, above 0.35 only 12 % of the excess passes
    → Overdrive (single shared instance, stateless) × _volume  = bus
    → reverb send = bus × (2m − m²)   (XFade with lhs = 0; m = reverb "mix")
    → ReverbSc (feedback kReverbFeedback=0.8, LP kReverLPFreq=10 kHz)
-   → out = SoftLimit(bus + wet)       (dry is always 100 %; "mix" is really a send level)
+   → out = SoftClip(bus + wet)       (dry is always 100 %; "mix" is really a send level)
 ```
 
 `String::_process_clock()` runs once at the top of every block (1 ms) and calls `SynClock::tick()`, so arp events are block-quantised.
@@ -109,7 +110,7 @@ The UI calls these every tick. `SetTransp`, `SetBrightness`, `SetStructure` and 
 | `SetStructure(v)` | All voices, live: `v + _struct_offset[i]` |
 | `SetDamping(v)` | `_damping = 0.7·v`; effective = `_damping·(0.25 + 0.75·soft_scale)` × dampen choke + `_damp_offset[i]` |
 | `SetDampenPad(active, p)` | Choke multiplier `clamp(1 − 1.25p, .001, 1)`; bow pressure scaled by `clamp(1 − 1.4p)` in `SetVoicePressure`; p > 0.4 kills all bows/sustain |
-| `SetDrive(v)` | v ≤ 0.3: drive 0.2, `soft_scale = v/0.3`, volume = soft²; v > 0.3: soft = 1, `u=(v−.3)/.7`, drive `0.2+0.3u`, volume `(1−0.55u)²` (loudness compensation) |
+| `SetDrive(v)` | v ≤ 0.3: drive 0.2, `soft_scale = v/0.3`, volume = soft²; v > 0.3: soft = 1, `u=(v−.3)/.7`, drive `0.2+0.22u`, volume `(1−0.5u)²` (loudness compensation) |
 | `SetInputVolume(v)` | External audio level into strings |
 | `SetReverbMix(v)` | Send = `2v − v²` |
 | `SetHumanStringChance(v)` | 0..100 % chance per note-on to randomise brightness/structure (±0.15) and damping (±0.2) offsets for that voice (`_humanize_and_apply`); ≤ 2 % → off |

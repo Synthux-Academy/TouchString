@@ -21,6 +21,7 @@ _human_note_chance    { 0 },
 _human_string_chance  { 0 },
 _volume               { 1.f },
 _soft_scale           { 1.f },
+_bus_env              { 0.f },
 _is_arp_on            { false },
 _exciter_mode         { 0 },
 _input_volume         { 0.f },
@@ -361,6 +362,7 @@ void String::Reset() {
   _bright_offset.fill(0.f);
   _struct_offset.fill(0.f);
   _damp_offset.fill(0.f);
+  _bus_env = 0.f;
   for (auto& v : _vox) {
     v.SetSustain(false);
     v.SetBowPressure(0.0f);
@@ -389,8 +391,8 @@ void String::Process(const float * const *in, float **out, size_t size) {
         sum_l += s * kPanL[v];
         sum_r += s * kPanR[v];
       }
-      sum_l *= 0.65f;
-      sum_r *= 0.65f;
+      sum_l *= 0.52f;
+      sum_r *= 0.52f;
     }
 
     // Acoustic wooden body soundboard formant resonance (~310 Hz)
@@ -402,12 +404,24 @@ void String::Process(const float * const *in, float **out, size_t size) {
     sum_l = _dc_block_l.Process(sum_l);
     sum_r = _dc_block_r.Process(sum_r);
 
+    // Level loud chords before the overdrive (shared by both channels, so the stereo image holds).
+    // Attack ~0.3 ms, release ~50 ms, gain reduction starts at 0.35.
+    float peak = fmaxf(fabsf(sum_l), fabsf(sum_r));
+    float env_coeff = (peak > _bus_env) ? 0.08f : 0.0004f;
+    _bus_env += (peak - _bus_env) * env_coeff;
+    constexpr float kBusKnee = 0.35f;
+    if (_bus_env > kBusKnee) {
+      float bus_gain = (kBusKnee + (_bus_env - kBusKnee) * 0.12f) / _bus_env;
+      sum_l *= bus_gain;
+      sum_r *= bus_gain;
+    }
+
     _bus[0] = _drive.Process(sum_l) * _volume;
     _bus[1] = _drive.Process(sum_r) * _volume;
     _xfade.Process(0, 0, _bus[0], _bus[1], _reverb_in[0], _reverb_in[1]);
     _reverb.Process(_reverb_in[0], _reverb_in[1], &(_reverb_out[0]), &(_reverb_out[1]));
-    out[0][i] = daisysp::SoftLimit(_bus[0] + _reverb_out[0]);
-    out[1][i] = daisysp::SoftLimit(_bus[1] + _reverb_out[1]);
+    out[0][i] = daisysp::SoftClip(_bus[0] + _reverb_out[0]);
+    out[1][i] = daisysp::SoftClip(_bus[1] + _reverb_out[1]);
   }
 };
 

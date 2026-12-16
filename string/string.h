@@ -129,8 +129,8 @@ public:
       new_soft = atten;
     } else {
       float u = (value - kBreak) / (1.0f - kBreak);
-      _drive.SetDrive(0.2f + u * 0.3f);
-      float comp = 1.0f - u * 0.55f;
+      _drive.SetDrive(0.2f + u * 0.22f);
+      float comp = 1.0f - u * 0.50f;
       _volume = comp * comp;
     }
     if (fabsf(new_soft - _soft_scale) > 0.001f) {
@@ -207,6 +207,7 @@ private:
   uint8_t _human_string_chance;
   float _volume;
   float _soft_scale;
+  float _bus_env;
   bool _is_arp_on;
   int _exciter_mode;
   float _input_volume;
