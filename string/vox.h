@@ -74,6 +74,12 @@ public:
     _update_damping_and_brightness();
   }
 
+  void SetBrightnessAndDamping(float brightness, float damping) {
+    brightness_ = daisysp::fclamp(brightness, 0.f, 1.f);
+    damping_ = daisysp::fclamp(damping, 0.f, 1.f);
+    _update_damping_and_brightness();
+  }
+
   float Process(const float in) {
     src_phase_ += src_ratio_;
     if (src_phase_ > 1.0f) {
@@ -227,6 +233,7 @@ public:
     _target_aftertouch { 0.f },
     _aftertouch_baseline { 0.5f },
     _aftertouch_lockout { 0 },
+    _freq_update_cnt { 0 },
     _f0 { 0.005f },
     _brightness { 0.5f },
     _structure { 0.5f },
@@ -423,7 +430,12 @@ public:
     if (fabsf(_target_freq - _current_freq) > 0.01f) {
       float slew = _is_bowing ? 0.0025f : 0.02f;
       _current_freq += (_target_freq - _current_freq) * slew;
-      _update_freq_internal(_current_freq);
+      // Retune every 16 samples (3 kHz): per-sample updates on several gliding voices overrun the 1 ms callback.
+      if ((++_freq_update_cnt & 15) == 0) {
+        _update_freq_internal(_current_freq);
+      }
+    } else {
+      _freq_update_cnt = 0;
     }
 
     float target_bow = _is_bowing ? _bow_pressure : 0.f;
@@ -433,7 +445,7 @@ public:
       _bow_env = 0.f;
     }
 
-    if (fabsf(_bow_env - _last_bow_update) > 0.02f) {
+    if (fabsf(_bow_env - _last_bow_update) > 0.03f) {
       _last_bow_update = _bow_env;
       _update_bright_ratio();
       _update_filter();
@@ -507,8 +519,7 @@ private:
     float b = _brightness;
     float eff_b = b + 0.30f * eff_accent * (1.f - b);
     float eff_d = _damping + 0.20f * eff_accent * (1.f - _damping);
-    _string.SetBrightness(daisysp::fclamp(eff_b, 0.f, 0.95f));
-    _string.SetDamping(daisysp::fclamp(eff_d, 0.f, 0.95f));
+    _string.SetBrightnessAndDamping(daisysp::fclamp(eff_b, 0.f, 0.95f), daisysp::fclamp(eff_d, 0.f, 0.95f));
   }
 
   __attribute__((noinline)) void _update_freq_internal(float freq) {
@@ -540,6 +551,7 @@ private:
   float _target_aftertouch;
   float _aftertouch_baseline;
   uint32_t _aftertouch_lockout;
+  uint8_t _freq_update_cnt;
   float _f0;
   float _brightness;
   float _structure;

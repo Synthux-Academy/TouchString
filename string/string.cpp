@@ -14,9 +14,9 @@ _ext_pulses_consumed  { 0 },
 _blocks_since_ext_pulse { 0 },
 _ext_timeout_blocks   { 1000 },
 _is_clock_started     { false },
-_brightness           { 0.f },
-_structure            { 0.f },
-_damping              { 0.f },
+_brightness           { 0.5f },
+_structure            { 0.5f },
+_damping              { 0.5f },
 _human_note_chance    { 0 },
 _human_string_chance  { 0 },
 _volume               { 1.f },
@@ -123,7 +123,9 @@ void String::SetScaleIndex(const uint8_t index) {
 }
 
 void String::SetTransp(const float value) {
-  _trans_mult = _scale.TransMult(value);
+  float new_mult = _scale.TransMult(value);
+  if (fabsf(new_mult - _trans_mult) < 0.0005f) return;
+  _trans_mult = new_mult;
   for (size_t i = 0; i < kVoicesCount; i++) {
     _vox[i].SetMult(_trans_mult);
   }
@@ -158,6 +160,7 @@ void String::SetDampenPad(const bool active, const float pressure) {
 }
 
 void String::SetBrightness(const float value) {
+  if (fabsf(value - _brightness) < 0.0005f) return;
   _brightness = value;
   for (size_t i = 0; i < kVoicesCount; i++) {
     _vox[i].SetBrightness(daisysp::fclamp(value + _bright_offset[i], 0.f, 1.f));
@@ -165,6 +168,7 @@ void String::SetBrightness(const float value) {
 }
 
 void String::SetStructure(const float value) {
+  if (fabsf(value - _structure) < 0.0005f) return;
   _structure = value;
   for (size_t i = 0; i < kVoicesCount; i++) {
     _vox[i].SetStructure(daisysp::fclamp(value + _struct_offset[i], 0.f, 1.f));
@@ -172,7 +176,9 @@ void String::SetStructure(const float value) {
 }
 
 void String::SetDamping(const float value) {
-  _damping = value * .7f;
+  float new_d = value * .7f;
+  if (fabsf(new_d - _damping) < 0.0005f) return;
+  _damping = new_d;
   _update_damping();
 }
 
@@ -598,5 +604,9 @@ void String::_humanize_and_apply(uint8_t voice_num) {
   }
   _vox[voice_num].SetBrightness(daisysp::fclamp(_brightness + _bright_offset[voice_num], 0.f, 1.f));
   _vox[voice_num].SetStructure(daisysp::fclamp(_structure + _struct_offset[voice_num], 0.f, 1.f));
-  _vox[voice_num].SetDamping(daisysp::fclamp(_damping + _damp_offset[voice_num], 0.f, 1.f));
+  float base_d = _damping * (0.25f + 0.75f * _soft_scale);
+  if (_is_dampen_active) {
+    base_d *= daisysp::fclamp(1.0f - 1.25f * _dampen_pressure, 0.001f, 1.0f);
+  }
+  _vox[voice_num].SetDamping(daisysp::fclamp(base_d + _damp_offset[voice_num], 0.f, 1.f));
 };

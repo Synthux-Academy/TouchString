@@ -53,7 +53,7 @@ Pan law tables (`kPanL/kPanR`) map pads left→right: v0 far L, v1 mid L, v2 cen
 `daisysp::Svf` low-pass, res 0. Cutoff (normalised) = `clamp(3.5·f0·bright_ratio, 1.5·f0, max)`, `max` blends 0.33 (pluck) → 0.09 (bow) by `clamp(bow_env·2.5)`. `bright_ratio = 2^((eff_b(2−eff_b) − 0.5)·72/12)`, `eff_b = brightness + 0.3·accent·(1−brightness)`, where *accent* = `_bow_env` while bowing else `_accent`. Filter freq only re-set if it moves > 5 Hz.
 
 ### 3.4 String params pushed into `FastString`
-`brightness = clamp(eff_b, 0, .95)`, `damping = clamp(damping + 0.2·accent·(1−damping), 0, .95)`. Recomputed on parameter change and whenever `_bow_env` moves > 0.02.
+`brightness = clamp(eff_b, 0, .95)`, `damping = clamp(damping + 0.2·accent·(1−damping), 0, .95)`. Recomputed on parameter change and whenever `_bow_env` moves > 0.03. Both go through `SetBrightnessAndDamping`, so the string coefficients are computed once.
 
 ### 3.5 Structure (timbre) mapping — `Vox::SetStructure`
 | structure | non-linearity | character |
@@ -65,7 +65,7 @@ Pan law tables (`kPanL/kPanR`) map pads left→right: v0 far L, v1 mid L, v2 cen
 ### 3.6 Pitch modulation
 - **Pluck aftertouch** (only when not bowing): 12 000-sample (250 ms) lockout after `NoteOn`; at its end the resting pressure is captured as baseline (`clamp(.1,.85)`). Pressure > baseline + 0.06 bends **up** to +1.5 % (~+25 cents), smoothing 0.003/sample.
 - **Bow flattening**: up to −0.3 % when `bow_env > 0.55`.
-- **Slew**: `_current_freq` approaches target at 0.02/sample (pluck) or 0.0025/sample (bowing) — the latter is the mono-mode portamento. `SetFreq()` jumps immediately unless the voice is active **and** bowing; `NoteOn()` always jumps.
+- **Slew**: `_current_freq` approaches target at 0.02/sample (pluck) or 0.0025/sample (bowing) — the latter is the mono-mode portamento. `SetFreq()` jumps immediately unless the voice is active **and** bowing; `NoteOn()` always jumps. The slew runs per sample, but the string is retuned every 16 samples (3 kHz) to keep the audio callback within its 1 ms budget.
 
 ### 3.7 Activity / CPU gating
 A voice goes inactive after 2400 consecutive samples (50 ms) with `|out| < 5e-5` and no impulse/bow/ext input; inactive voices return 0 without computing. Any `|ext_in| > 1e-4`, `NoteOn`, `SetSustain(true)` or bow pressure > 0.001 reactivates. `FastString` resets itself on NaN/Inf.
@@ -101,6 +101,8 @@ Changing mode zeroes bow pressure and sustain on all voices.
 - Final freq: `scale[i] × voice_oct_mult[i] (× humanize octave/note) × trans_mult × (1 + bend)`, clamped 20–8000 Hz.
 
 ### 4.4 Timbre setters (all 0..1)
+The UI calls these every tick. `SetTransp`, `SetBrightness`, `SetStructure` and `SetDamping` return early if the value moved < 0.0005; `SetDrive` re-applies damping only if `soft_scale` moved > 0.001.
+
 | Setter | Effect |
 |---|---|
 | `SetBrightness(v)` | All voices, live: `v + _bright_offset[i]` |
@@ -177,7 +179,7 @@ To add a scale: append a row, increment `kStringScalesCount`. UI direct-select o
 
 - Voice index == note index in poly; never introduce dynamic allocation without updating UI pressure routing (`ui.md` §4) and pan tables.
 - Arp callbacks run in the ISR; UI setters run in main loop. Don't add multi-step state transitions that must be atomic without guarding them.
-- `_humanize_and_apply` sets voice damping from raw `_damping` (ignoring soft-scale/choke); `_update_damping` corrects it on the next UI loop (~4 ms).
+- `_humanize_and_apply` must apply the same soft-scale and choke as `_update_damping`. The UI no longer re-applies damping every tick, so a wrong value stays until the next knob move or note.
 - `SetBrightness/SetStructure/SetDamping` apply **live** to ringing voices (UI comments saying "sample-and-hold at pluck time" are stale).
 - `Overdrive` instance is shared by both channels — fine only because it is stateless.
 - Dead code (safe to remove for flash space): `String::SetNoteFreq`, `String::SetBowPressure`, `String::SetSustain`, `String::IsNoteLatched`, `String::_note_hold/_note_on`, `String::InputVolume`, `Vox::BowStroke`, `Vox::IsActive`, `Trigger::SetSwing`, `CPattern::SetMaxOnsets/Length`, `SynClock::tempo()`/`ppqn_in()`.
