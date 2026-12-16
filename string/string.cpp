@@ -136,14 +136,10 @@ void String::_update_damping() {
   float base_d = _damping * (0.25f + 0.75f * _soft_scale);
   if (_is_dampen_active) {
     float choke = daisysp::fclamp(1.0f - 1.25f * _dampen_pressure, 0.001f, 1.0f);
-    float eff_damping = base_d * choke;
-    for (size_t i = 0; i < kVoicesCount; i++) {
-      _vox[i].SetDamping(daisysp::fclamp(eff_damping + _damp_offset[i], 0.f, 1.f));
-    }
-  } else {
-    for (size_t i = 0; i < kVoicesCount; i++) {
-      _vox[i].SetDamping(daisysp::fclamp(base_d + _damp_offset[i], 0.f, 1.f));
-    }
+    base_d *= choke;
+  }
+  for (size_t i = 0; i < kVoicesCount; i++) {
+    _vox[i].SetDamping(daisysp::fclamp(base_d + _damp_offset[i], 0.f, kMaxDamping));
   }
 }
 
@@ -605,7 +601,7 @@ void String::_humanize_and_apply(uint8_t voice_num) {
       // Bipolar variations around center (dice 0..100 -> -50..+50)
       _bright_offset[voice_num] = (static_cast<float>(bright_dice) - 50.f) * 0.003f;
       _struct_offset[voice_num] = (static_cast<float>(structure_dice) - 50.f) * 0.003f;
-      _damp_offset[voice_num]   = (static_cast<float>(damping_dice) - 50.f) * 0.004f;
+      _damp_offset[voice_num]   = (static_cast<float>(damping_dice) - 50.f) * 0.002f;
     } else {
       _bright_offset[voice_num] = 0.f;
       _struct_offset[voice_num] = 0.f;
@@ -622,5 +618,5 @@ void String::_humanize_and_apply(uint8_t voice_num) {
   if (_is_dampen_active) {
     base_d *= daisysp::fclamp(1.0f - 1.25f * _dampen_pressure, 0.001f, 1.0f);
   }
-  _vox[voice_num].SetDamping(daisysp::fclamp(base_d + _damp_offset[voice_num], 0.f, 1.f));
+  _vox[voice_num].SetDamping(daisysp::fclamp(base_d + _damp_offset[voice_num], 0.f, kMaxDamping));
 };

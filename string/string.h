@@ -166,6 +166,8 @@ private:
   static constexpr float kBpmMin = 40.f;
   static constexpr float kBpmMax = 240.f;
   static constexpr float kBpmStep = 10.f;
+  // Higher voice damping plus the per-note accent can build up into runaway feedback.
+  static constexpr float kMaxDamping = 0.72f;
 
   Scale _scale;
   std::array<Vox, kVoicesCount> _vox;
