@@ -169,6 +169,8 @@ Note randomisation (`_humanized_note_freq`, S34, arp only), chance c = 0..100:
 - Latch off: note_off releases immediately.
 - Latch on: released notes stay held. On a new `note_on`, every held note that is not physically down is released first ⇒ "lift all fingers and play a new chord" replaces the old one; adding a finger while still holding others extends it.
 - Turning latch off releases held notes that are not physically down.
+- Lifted notes are released lowest number first. The order decides which arp step plays next, so keep it.
+- Holds up to 8 notes of any number below 0xFE in a fixed slot array. Callbacks are plain function pointers with a context pointer (`set_callbacks`), because `std::function` costs ~600 B more flash here.
 
 ## 6. Scales
 
@@ -184,4 +186,3 @@ To add a scale: append a row, increment `kStringScalesCount`. UI direct-select o
 - `SetBrightness/SetStructure/SetDamping` apply **live** to ringing voices (UI comments saying "sample-and-hold at pluck time" are stale).
 - `Overdrive` instance is shared by both channels — fine only because it is stateless.
 - Dead code (safe to remove for flash space): `String::SetNoteFreq`, `String::SetBowPressure`, `String::SetSustain`, `String::IsNoteLatched`, `String::_note_hold/_note_on`, `String::InputVolume`, `Vox::BowStroke`, `Vox::IsActive`, `Trigger::SetSwing`, `CPattern::SetMaxOnsets/Length`, `SynClock::tempo()`/`ppqn_in()`.
-- `Latch::_on` has no initialiser; safe only because `String` is a global (zero-initialised). Initialise it if `String` is ever instantiated elsewhere.

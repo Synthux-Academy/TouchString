@@ -68,10 +68,7 @@ void String::Init(const float sample_rate, const float buffer_size) {
   // No external clock pulse for 1 s => consider the clock gone
   _ext_timeout_blocks = static_cast<uint32_t>(sample_rate / buffer_size);
 
-  auto on_latch_note_on = std::bind(&String::_on_latch_note_on, this, _1);
-  auto on_latch_note_off = std::bind(&String::_on_latch_note_off, this, _1);
-  _latch.set_on_note_on(on_latch_note_on);
-  _latch.set_on_note_off(on_latch_note_off);
+  _latch.set_callbacks(this, _on_latch_note_on, _on_latch_note_off);
 
   auto on_arp_note_on = std::bind(&String::_on_arp_note_on, this, _1, _2);
   auto on_arp_note_off = std::bind(&String::_on_arp_note_off, this, _1);
@@ -487,13 +484,11 @@ void String::_on_clock_tick(const bool /*external*/) {
   }
 };
 
-void String::_on_latch_note_on(uint8_t num) 
-{ 
-  _arp.NoteOn(num, 127); 
+void String::_on_latch_note_on(void* self, uint8_t num) {
+  static_cast<String*>(self)->_arp.NoteOn(num, 127);
 }
-void String::_on_latch_note_off(uint8_t num) 
-{ 
-  _arp.NoteOff(num); 
+void String::_on_latch_note_off(void* self, uint8_t num) {
+  static_cast<String*>(self)->_arp.NoteOff(num);
 }
 
 void String::_on_arp_note_on(uint8_t num, uint8_t vel) {
