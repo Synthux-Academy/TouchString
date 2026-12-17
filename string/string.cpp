@@ -5,6 +5,8 @@ using namespace synthux;
 
 // Optimized for size. For code that runs at startup or in the main loop, never in the audio callback.
 #define MAIN_LOOP __attribute__((cold))
+// Also optimized for size. Runs in the audio callback, but only once per arp step.
+#define PER_NOTE __attribute__((cold))
 
 MAIN_LOOP String::String():
 _trigger              { Trigger(kPPQN) },
@@ -388,7 +390,7 @@ MAIN_LOOP bool String::_mono_remove(const uint8_t key) {
   return true;
 }
 
-float String::_key_freq(const uint8_t key) {
+PER_NOTE float String::_key_freq(const uint8_t key) {
   if (_is_midi_key(key)) return 440.f * powf(2.f, (key - 69) / 12.f);
   const uint8_t pad = key & ~kPadKey;
   return _scale.FreqAt(pad) * _voice_oct_mult[pad];
@@ -398,14 +400,14 @@ float String::_key_pressure(const uint8_t key) const {
   return _is_midi_key(key) ? _midi_velocity[key] / 127.f : _pad_pressure[key & ~kPadKey];
 }
 
-void String::_assign_voice(const uint8_t voice_num, const uint8_t key) {
+PER_NOTE void String::_assign_voice(const uint8_t voice_num, const uint8_t key) {
   _voice_key[voice_num] = key;
   _voice_age[voice_num] = ++_last_age;
 }
 
 // Pads always play their own string. A MIDI note takes, in this order: the string that
 // played it last, a silent one, the oldest released one, the oldest held one.
-uint8_t String::_voice_for(const uint8_t key) {
+PER_NOTE uint8_t String::_voice_for(const uint8_t key) {
   if (_is_mono) return 0;
   if (!_is_midi_key(key)) return key & ~kPadKey;
 
@@ -567,7 +569,7 @@ void String::_on_latch_note_off(void* self, uint8_t key) {
   static_cast<String*>(self)->_arp.NoteOff(key);
 }
 
-void String::_on_arp_note_on(uint8_t key, uint8_t /*vel*/) {
+PER_NOTE void String::_on_arp_note_on(uint8_t key, uint8_t /*vel*/) {
   const uint8_t voice_idx = _voice_for(key);
   _assign_voice(voice_idx, key);
   if (_is_mono) {
@@ -614,7 +616,7 @@ void String::_on_arp_note_on(uint8_t key, uint8_t /*vel*/) {
   }
 };
 
-void String::_on_arp_note_off(uint8_t key) {
+PER_NOTE void String::_on_arp_note_off(uint8_t key) {
   const uint8_t num = key & ~kPadKey;
   const bool is_pad = !_is_midi_key(key) && num < kVoicesCount;
   const bool is_pad_held = is_pad && _pad_pressure[num] > 0.08f;
@@ -638,7 +640,7 @@ void String::_on_arp_note_off(uint8_t key) {
   }
 }
 
-float String::_humanized_note_freq(uint8_t note) {
+PER_NOTE float String::_humanized_note_freq(uint8_t note) {
   auto freq = _scale.FreqAt(note);
   if (_human_note_chance <= 2) return freq;
 
@@ -670,13 +672,13 @@ float String::_humanized_note_freq(uint8_t note) {
 };
 
 // MIDI notes keep their pitch class: S34 only adds octave jumps.
-float String::_humanized_midi_freq(uint8_t key) {
+PER_NOTE float String::_humanized_midi_freq(uint8_t key) {
   const float freq = _key_freq(key);
   if (_human_note_chance <= 2 || _dice(_rand_engine) >= _human_note_chance) return freq;
   return (_dice(_rand_engine) < 50) ? freq * .5f : freq * 2.f;
 }
 
-void String::_humanize_and_apply(uint8_t voice_num) {
+PER_NOTE void String::_humanize_and_apply(uint8_t voice_num) {
   if (voice_num >= kVoicesCount) return;
   if (_human_string_chance > 2) {
     auto chance_dice = _dice(_rand_engine);
