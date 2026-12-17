@@ -276,6 +276,7 @@ public:
     _current_freq { 220.f },
     _target_freq { 220.f },
     _base_freq { 220.f },
+    _bend_mult { 1.f },
     _aftertouch { 0.f },
     _target_aftertouch { 0.f },
     _aftertouch_baseline { 0.5f },
@@ -333,6 +334,16 @@ public:
     _target_aftertouch = daisysp::fclamp(pressure, 0.f, 1.f);
   }
 
+  // For MIDI: follows from zero at once, without the landing lockout the pads need
+  void SetMidiAftertouch(float pressure) {
+    _aftertouch_lockout = 0;
+    _aftertouch_baseline = 0.f;
+    SetAftertouch(pressure);
+  }
+
+  // Pitch bend as a frequency ratio. Process() slews towards it.
+  void SetBendMult(const float value) { _bend_mult = value; }
+
   void SetBrightness(const float value) {
     _brightness = daisysp::fclamp(value, 0.f, 1.f);
     _update_bright_ratio();
@@ -355,6 +366,7 @@ public:
 
   void NoteOn(float freq, float velocity = 1.f) {
     _base_freq = freq;
+    freq *= _bend_mult;
     _target_freq = freq;
     _current_freq = freq;
     _aftertouch = 0.f;
@@ -381,6 +393,7 @@ public:
 
   void SetFreq(float freq) {
     _base_freq = freq;
+    freq *= _bend_mult;
     _target_freq = freq;
     if (!_is_active || !_is_bowing) {
       _current_freq = freq;
@@ -476,6 +489,7 @@ public:
       _target_freq = _base_freq * (1.0f - pitch_flatten);
       _aftertouch = 0.0f;
     }
+    _target_freq *= _bend_mult;
 
     if (fabsf(_target_freq - _current_freq) > 0.01f) {
       float slew = _is_bowing ? 0.0025f : 0.02f;
@@ -602,6 +616,7 @@ private:
   float _current_freq;
   float _target_freq;
   float _base_freq;
+  float _bend_mult;
   float _aftertouch;
   float _target_aftertouch;
   float _aftertouch_baseline;

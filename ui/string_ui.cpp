@@ -44,8 +44,10 @@ void StringUI::Process(DaisySeed& hw) {
     _touch.Process();
     _is_to_touched = _touch.pads().IsTouched(10);
     _is_ch_touched = _touch.pads().IsTouched(11);
-    // Covers a P03 state cleared without reaching _on_pad_release
-    if (!_touch.pads().IsTouched(kFirstNotePad)) _is_ext_sync_pad_held = false;
+    // Covers a gesture pad state cleared without reaching _on_pad_release
+    for (uint8_t i = 0; i < 2; i++) {
+        if (!_touch.pads().IsTouched(kFirstNotePad + i)) _gesture_pads &= ~(1 << i);
+    }
 
     // Baseline Recalibration: Touch both modifier pads (P10 & P11) simultaneously for ~0.5s
     if (_is_to_touched && _is_ch_touched) {
@@ -150,6 +152,9 @@ void StringUI::Process(DaisySeed& hw) {
                     _hold_ticks[i] = 0;
                 }
             }
+
+            // CC 1, 2 and 11 bow the touched pads too
+            if (_exciter_mode != 0 && touched) voice_bow_p = fmaxf(voice_bow_p, _string.MidiBow());
 
             if (!_string.IsMono()) {
                 if (_string.IsVoiceMidi(i)) continue; // see ProcessMidiVoices()
@@ -317,18 +322,19 @@ void StringUI::_on_pad_touch(uint16_t pad) {
         _set_scale(pad - kFirstNotePad);
         return;
     }
-    if (pad == kFirstNotePad && (_touch.pads().IsTouched(10) || _is_to_touched)) {
-        // TO + P03: toggle external (MIDI) clock sync
-        _is_ext_sync_pad_held = true;
-        _string.ToggleExternalClock();
-        if (_string.IsExternalClock()) {
-            _trigger_blink_pattern(4, 5, 5);  // 4 quick blinks = External sync ON
+    auto note_num = pad - kFirstNotePad;
+    if (note_num < 2 && (_touch.pads().IsTouched(10) || _is_to_touched)) {
+        _gesture_pads |= 1 << note_num;
+        if (note_num == 0) {
+            // TO + P03: toggle external (MIDI) clock sync
+            _string.ToggleExternalClock();
+            _trigger_toggle_blinks(_string.IsExternalClock());
         } else {
-            _trigger_blink_pattern(1, 50, 0); // 1 long blink = Internal clock
+            // TO + P04: toggle MPE
+            _set_mpe(!_string.IsMpe());
         }
         return;
     }
-    auto note_num = pad - kFirstNotePad;
     // In Bow mode, continuous pressure directly seeds bowing so feather touches swell smoothly from zero
     float vel = (_exciter_mode == 2) ? _touch.pads().Pressure(pad) : _touch.pads().Velocity(pad);
     _hold_ticks[note_num] = 0;
@@ -341,11 +347,11 @@ void StringUI::_on_pad_release(uint16_t pad) {
         return;
     }
     if (pad < kFirstNotePad || pad >= kFirstNotePad + String::kVoicesCount) return;
-    if (pad == kFirstNotePad && _is_ext_sync_pad_held) {
-        _is_ext_sync_pad_held = false;
+    auto note_num = pad - kFirstNotePad;
+    if (_gesture_pads & (1 << note_num)) {
+        _gesture_pads &= ~(1 << note_num);
         return;
     }
-    auto note_num = pad - kFirstNotePad;
     _hold_ticks[note_num] = 0;
     _string.NoteOff(note_num);
 };
@@ -377,17 +383,45 @@ void StringUI::_process_midi() {
                 _string.MidiNoteOff(note_msg.channel, note_msg.note);
             }
             break;
+            case PitchBend: {
+                auto bend_msg = msg.AsPitchBend();
+                _string.MidiPitchBend(bend_msg.channel, bend_msg.value);
+            }
+            break;
+            case ChannelPressure: {
+                auto press_msg = msg.AsChannelPressure();
+                _string.MidiPressure(press_msg.channel, norm(press_msg.pressure));
+            }
+            break;
+            case PolyphonicKeyPressure: {
+                auto press_msg = msg.AsPolyphonicKeyPressure();
+                _string.MidiNotePressure(press_msg.channel, press_msg.note, norm(press_msg.pressure));
+            }
+            break;
             // libDaisy reports CC 120 to 127 as ChannelMode, not as ControlChange
             case ChannelMode: {
                 if (msg.cm_type == AllNotesOff || msg.cm_type == AllSoundOff) _string.AllNotesOff();
-                else if (msg.cm_type == ResetAllControllers) _string.SetMidiSustain(false);
+                else if (msg.cm_type == ResetAllControllers) _string.ResetMidiControllers();
             }
             break;
             case ControlChange: {
                 auto ctrl_msg = msg.AsControlChange();
                 auto num = ctrl_msg.control_number;
                 auto norm_value = norm(ctrl_msg.value);
-                if (num == 64) { _string.SetMidiSustain(ctrl_msg.value >= 64); }
+                // 0 unless this is a note channel in MPE mode
+                const uint8_t note_channel = _string.MidiZoneChannel(ctrl_msg.channel);
+                if (num == 1 || num == 2 || num == 11) { if (note_channel == 0) _string.SetMidiBow(norm_value); } // bow pressure
+                else if (num == 80) { if (note_channel == 0) _string.SetMidiDampen(norm_value); }
+                else if (num == 74 && note_channel > 0) { _string.MidiSlide(note_channel, (ctrl_msg.value - 64) * (0.9f / 127.f)); }
+                else if (num == 101) { _rpn = (_rpn & 0x7F) | (ctrl_msg.value << 7); }
+                else if (num == 100) { _rpn = (_rpn & 0x3F80) | ctrl_msg.value; }
+                else if (num == 98 || num == 99) { _rpn = kNoRpn; } // an NRPN is selected instead
+                else if (num == 6) {
+                    if (_rpn == 0) _string.SetMidiBendRange(ctrl_msg.channel, ctrl_msg.value);
+                    // MPE setup message: number of note channels, 0 = off. Only the lower zone is supported.
+                    else if (_rpn == 6 && ctrl_msg.channel == 0) _set_mpe(ctrl_msg.value > 0);
+                }
+                else if (num == 64) { _string.SetMidiSustain(ctrl_msg.value >= 64); }
                 else if (num == 70) { _brightness_value.Set(norm_value); _string.SetBrightness(norm_value); }         // brightness
                 else if (num == 71) { _transp_value.Set(norm_value); _string.SetTransp(norm_value); }       // transpose
                 else if (num == 72) { _structure_value.Set(norm_value); _string.SetStructure(norm_value); }    // structure

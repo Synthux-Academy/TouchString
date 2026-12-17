@@ -111,7 +111,7 @@ The UI calls these every tick. `SetTransp`, `SetBrightness`, `SetStructure` and 
 | `SetBrightness(v)` | All voices, live: `v + _bright_offset[i]` |
 | `SetStructure(v)` | All voices, live: `v + _struct_offset[i]` |
 | `SetDamping(v)` | `_damping = 0.7·v`; effective = `_damping·(0.25 + 0.75·soft_scale)` × dampen choke + `_damp_offset[i]`, capped at `kMaxDamping` (0.72) |
-| `SetDampenPad(active, p)` | Choke multiplier `clamp(1 − 1.25p, .001, 1)`; bow pressure scaled by `clamp(1 − 1.4p)` in `SetVoicePressure`; p > 0.4 kills all bows/sustain |
+| `SetDampenPad(active, p)`, `SetMidiDampen(p)` | The stronger of the two counts. Choke multiplier `clamp(1 − 1.25p, .001, 1)`; bow pressure scaled by `clamp(1 − 1.4p)` in `SetVoicePressure`; p > 0.4 kills all bows/sustain |
 | `SetDrive(v)` | v ≤ 0.3: drive 0.2, `soft_scale = v/0.3`, volume = soft²; v > 0.3: soft = 1, `u=(v−.3)/.7`, drive `0.2+0.22u`, volume `(1−0.5u)²` (loudness compensation) |
 | `SetInputVolume(v)` | External audio level into strings |
 | `SetReverbMix(v)` | Send = `2v − v²` |

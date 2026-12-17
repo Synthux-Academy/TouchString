@@ -71,12 +71,28 @@ public:
   void NoteOn(const uint8_t note_num, const float velocity = 1.f);
   void NoteOff(const uint8_t note_num);
 
-  // Chromatic MIDI notes. All channels play the same voices, channel is 0..15.
+  // Chromatic MIDI notes, channel is 0..15. With MPE off all channels are treated as one.
   void MidiNoteOn(const uint8_t channel, const uint8_t note, const uint8_t velocity);
   void MidiNoteOff(const uint8_t channel, const uint8_t note);
   void SetMidiSustain(const bool down);
+
+  // MPE lower zone: channel 0 is the master, 1..15 carry one note each.
+  void SetMpe(const bool on);
+  bool IsMpe() const { return _is_mpe; }
+  // The channel a message applies to: 0 = all notes
+  uint8_t MidiZoneChannel(const uint8_t channel) const { return _is_mpe ? channel : 0; }
+  void MidiPitchBend(const uint8_t channel, const int16_t value); // -8192..8191
+  void SetMidiBendRange(const uint8_t channel, const uint8_t semitones);
+  void MidiPressure(const uint8_t channel, const float value);
+  void MidiNotePressure(const uint8_t channel, const uint8_t note, const float value);
+  void MidiSlide(const uint8_t channel, const float offset); // brightness offset
+  // Bow pressure for all held notes. Takes over from velocity once it has been above 0.
+  void SetMidiBow(const float value);
+  float MidiBow() const { return _midi_bow; }
+  void SetMidiDampen(const float value);
+  void ResetMidiControllers();
   void AllNotesOff();
-  // Bows held MIDI notes. Call once per UI tick, like the pad pressure.
+  // Applies bow pressure and aftertouch to held MIDI notes. Call once per UI tick, like the pad pressure.
   void ProcessMidiVoices();
   bool IsVoiceMidi(const uint8_t voice_num) const { return _is_midi_key(_voice_key[voice_num]); }
 
@@ -178,7 +194,9 @@ private:
   static constexpr bool _is_midi_key(const uint8_t key) { return key < kPadKey; }
 
   void  _key_on(const uint8_t key, const float velocity);
-  void  _key_off(const uint8_t key);
+  void  _key_off(const uint8_t key, const uint8_t channel = 0);
+  bool  _is_voice_key_down(const uint8_t voice_num) const;
+  void  _release_voice(const uint8_t voice_num);
   bool  _mono_remove(const uint8_t key);
   float _key_freq(const uint8_t key);
   float _key_pressure(const uint8_t key) const;
@@ -190,6 +208,9 @@ private:
   float _humanized_midi_freq(uint8_t key);
   void _humanize_and_apply(uint8_t voice_num);
   void _update_damping();
+  void _update_dampen();
+  void _update_bend(const uint8_t voice_num) { _vox[voice_num].SetBendMult(_channel_bend[0] * _voice_bend[voice_num]); }
+  void _update_brightness(const uint8_t voice_num);
 
   static constexpr uint8_t kPPQN = 48;
   static constexpr uint8_t kPPQNExtern = 24;
@@ -260,7 +281,23 @@ private:
   std::array<std::array<uint8_t, 128>, 16> _midi_key;
   std::array<uint8_t, 128> _midi_key_count; // notes holding each key down
   std::array<uint8_t, 128> _midi_velocity;
+  std::array<uint8_t, 128> _midi_channel; // zone channel that played each key last
   bool _is_sustain_down;
+
+  // MPE and expression. Index 0 applies to all voices, 1..15 to the notes of that channel.
+  bool _is_mpe;
+  bool _is_midi_bow_active;
+  float _midi_bow;
+  float _midi_dampen;
+  float _pad_dampen;
+  std::array<uint8_t, 2> _bend_range; // semitones: master, note channels
+  std::array<float, 16> _channel_bend;
+  std::array<float, 16> _channel_slide;
+  // A released voice keeps its own bend and slide, its channel may already carry a new note.
+  std::array<uint8_t, kVoicesCount> _voice_channel;
+  std::array<float, kVoicesCount> _voice_bend;
+  std::array<float, kVoicesCount> _voice_slide;
+  std::array<float, kVoicesCount> _voice_pressure; // -1 = none received for this note
   bool _is_dampen_active;
   float _dampen_pressure;
   daisysp::Svf _body_filter_l;
