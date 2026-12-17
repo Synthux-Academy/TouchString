@@ -26,7 +26,7 @@ MIDI is **USB-device, input-only**. Code: `StringUI::_process_midi()` in [ui/str
 | 77 | `SetReverbMix` + `_verb_value.Set` | ✅ until TO + S35 is moved |
 | 78 | `SetPatternShift` + `_shift_value.Set` | ✅ until TO + S33 is moved |
 | 79 | `SetDrive` + `_drive_value.Set` | ✅ until S36 is moved without TO |
-| 123 | `String::Reset()` (All Notes Off) | — |
+| 120, 123 | `String::Reset()` (All Sound Off, All Notes Off). libDaisy delivers CC 120–127 as `ChannelMode` events, not `ControlChange` | — |
 
 Every CC with a knob counterpart stores its value via `MValue::Set` (soft takeover, [ui.md §5](ui.md#5-soft-takeover--mvalue-uimvalueh)): the CC value holds until the knob (on the matching layer) moves more than 0.02 from where it was when the CC arrived; from then on the knob controls the parameter again. Knob positions are not changed or reported back, so the first knob movement may jump from the CC value to the knob position.
 

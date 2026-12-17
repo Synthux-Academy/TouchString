@@ -98,7 +98,7 @@ TouchString appears as a USB MIDI device when connected via the Daisy Seed's USB
 | 77 | **Reverb Mix** (TO + S35) |
 | 78 | **Pattern Shift** (TO + S33) |
 | 79 | S36 **Drive / Volume** |
-| 123 | All Notes Off (stops all strings and clears the arpeggiator) |
+| 120, 123 | All Notes Off (stops bowed strings and clears the arpeggiator) |
 
 - **Soft Takeover**: A value set via MIDI CC is kept until the corresponding knob or fader is moved; from then on the physical control takes over again.
 - **MIDI Clock Sync**: Hold P10 + P03 to toggle external MIDI clock sync. When on, the arpeggiator follows incoming MIDI clock and starts on the next clock pulse; if the clock stops for more than a second, the pattern restarts with the next pulse.

@@ -366,6 +366,11 @@ void StringUI::_process_midi() {
             // TODO: unlike Bass, the string engine's NoteOn/NoteOff take a
             // scale-degree index (0..7), not a chromatic MIDI note number,
             // so incoming NoteOn/NoteOff messages aren't forwarded here.
+            // libDaisy reports CC 120 to 127 as ChannelMode, not as ControlChange
+            case ChannelMode: {
+                if (msg.cm_type == AllNotesOff || msg.cm_type == AllSoundOff) _string.Reset();
+            }
+            break;
             case ControlChange: {
                 auto ctrl_msg = msg.AsControlChange();
                 auto num = ctrl_msg.control_number;
@@ -380,7 +385,6 @@ void StringUI::_process_midi() {
                 else if (num == 77) { _verb_value.Set(norm_value); _string.SetReverbMix(norm_value); }          // reverb
                 else if (num == 78) { _shift_value.Set(norm_value); _string.SetPatternShift(norm_value); }      // pattern shift
                 else if (num == 79) { _drive_value.Set(norm_value); _string.SetDrive(norm_value); }        // drive
-                else if (num == 123) { _string.Reset(); }
             }
             break;
 
