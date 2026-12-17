@@ -101,8 +101,8 @@ make program-dfu       # USB DFU (hold BOOT, tap RESET on the Seed)
 make program           # ST-Link via openocd
 ```
 
-- `Makefile`: `CPP_SOURCES` = `TouchString.cpp`, `touch/*.cpp`, `string/*.cpp`, `ui/*.cpp` (new `.cpp` files in those dirs are picked up automatically; header-only is fine too). Includes `-Ilib/ -Icommon/`, `gnu++17`, `USE_DAISYSP_LGPL = 1` (required for `ReverbSc`). Optimisation `-O2` from libDaisy core Makefile.
-- `DEBUG=1 make` (or VS Code task `build_all_debug`): defines `DEBUG`, which **disables USB MIDI** (`common/config.h`) and enables `HW::hw()` logging (`LOGFLOAT/LOGINT/LOGBOOL/LOGMSG` in [common/log.h](../common/log.h), printed over USB serial). Optimisation stays `-O2`.
+- `Makefile`: `CPP_SOURCES` = `TouchString.cpp`, `touch/*.cpp`, `string/*.cpp`, `ui/*.cpp` (new `.cpp` files in those dirs are picked up automatically; header-only is fine too). Includes `-Ilib/ -Icommon/`, `gnu++17`, `USE_DAISYSP_LGPL = 1` (required for `ReverbSc`). Optimisation `-O2` from libDaisy core Makefile, except `touch/*.cpp` and `ui/*.cpp`, which use `-Os`.
+- `DEBUG=1 make` (or VS Code task `build_all_debug`): defines `DEBUG`, which **disables USB MIDI** (`common/config.h`) and enables `HW::hw()` logging (`LOGFLOAT/LOGINT/LOGBOOL/LOGMSG` in [common/log.h](../common/log.h), printed over USB serial). Optimisation stays the same.
 - VS Code: tasks `build`, `build_and_program`, `build_and_program_dfu`, `build_all`; `launch.json` "Cortex Debug" (openocd + ST-Link, SVD `.vscode/STM32H750x.svd`).
 - A prebuilt release binary is committed at repo root (`TouchString.bin`); README links the GitHub release. Users can flash it with the Daisy web programmer.
 
@@ -111,6 +111,7 @@ make program           # ST-Link via openocd
 Linker script `STM32H750IB_flash.lds` (`APP_TYPE = BOOT_NONE`, default): **FLASH 128 KiB = 131 072 B** at 0x08000000. Current binaries: `build/TouchString.bin` 128 184 B (97.8 %, after the new clock), committed root `TouchString.bin` 130 240 B (~0.8 KiB free). Effectively full.
 
 Before adding features:
+- `String` functions that only run at startup or in the main loop are marked `MAIN_LOOP` in `string.cpp`, which compiles them for size. Don't mark anything the audio callback calls.
 - Check the size after `make` (`arm-none-eabi-size build/TouchString.elf`). Link errors like "region FLASH overflowed" mean you're over.
 - Cheap savings: remove dead code listed in [core-dsp.md §7](core-dsp.md#7-invariants--gotchas); avoid extra `<random>` engines/distributions, `std::function`, `printf`-style formatting, new `powf`/`expf` call sites pulling in libm variants.
 - Bigger room: build with `APP_TYPE = BOOT_SRAM` (512 KB, code copied from QSPI) or `BOOT_QSPI` — requires flashing the Daisy bootloader first (`make program-boot`) and changes the flashing workflow for end users; coordinate with maintainers.
