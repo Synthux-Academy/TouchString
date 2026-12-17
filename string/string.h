@@ -23,7 +23,7 @@ namespace synthux {
 
 class String {
 public:
-  static constexpr uint8_t kNotesCount = 8;
+  static constexpr uint8_t kNotesCount = 16; // arp and latch capacity
   static constexpr uint8_t kVoicesCount = 7;
 
   String();
@@ -61,10 +61,24 @@ public:
   bool IsMono() const { return _is_mono; }
   void SetMono(const bool mono);
   void ToggleMono() { SetMono(!_is_mono); }
-  int8_t ActiveMonoPad() const { return (_mono_stack_size > 0) ? static_cast<int8_t>(_mono_stack[_mono_stack_size - 1]) : -1; }
+  // -1 if no note is held or a MIDI note has priority
+  int8_t ActiveMonoPad() const {
+    if (_mono_stack_size == 0) return -1;
+    const uint8_t key = _mono_stack[_mono_stack_size - 1];
+    return _is_midi_key(key) ? -1 : static_cast<int8_t>(key & ~kPadKey);
+  }
 
   void NoteOn(const uint8_t note_num, const float velocity = 1.f);
   void NoteOff(const uint8_t note_num);
+
+  // Chromatic MIDI notes. All channels play the same voices, channel is 0..15.
+  void MidiNoteOn(const uint8_t channel, const uint8_t note, const uint8_t velocity);
+  void MidiNoteOff(const uint8_t channel, const uint8_t note);
+  void SetMidiSustain(const bool down);
+  void AllNotesOff();
+  // Bows held MIDI notes. Call once per UI tick, like the pad pressure.
+  void ProcessMidiVoices();
+  bool IsVoiceMidi(const uint8_t voice_num) const { return _is_midi_key(_voice_key[voice_num]); }
 
   void SetVoicePressure(const uint8_t voice_num, const float pressure);
   void SetVoiceSustain(const uint8_t voice_num, const bool sustain);
@@ -88,12 +102,12 @@ public:
   void SetPadPressure(const uint8_t voice_num, const float pressure) {
     if (voice_num < kVoicesCount) {
       _pad_pressure[voice_num] = pressure;
-      _vox[voice_num].SetAftertouch(pressure);
+      if (!IsVoiceMidi(voice_num)) _vox[voice_num].SetAftertouch(pressure);
     }
   }
 
   bool IsNoteLatched(const uint8_t num) const {
-    return _is_arp_on && _latch.on() && _latch.is_held(num);
+    return _is_arp_on && _latch.on() && _latch.is_held(kPadKey | num);
   }
 
   void Reset();
@@ -151,13 +165,29 @@ private:
   void _process_clock();
   void _reset_rhythm();
   void _on_clock_tick(const bool external);
-  void _on_arp_note_on(uint8_t num, uint8_t vel);
-  void _on_arp_note_off(uint8_t num);
+  void _on_arp_note_on(uint8_t key, uint8_t vel);
+  void _on_arp_note_off(uint8_t key);
 
-  static void _on_latch_note_on(void* self, uint8_t num);
-  static void _on_latch_note_off(void* self, uint8_t num);
+  static void _on_latch_note_on(void* self, uint8_t key);
+  static void _on_latch_note_off(void* self, uint8_t key);
+
+  // A key is what the voices, mono stack, latch and arp hold:
+  // 0..127 = sounding MIDI note (octave shift included), kPadKey | 0..6 = pad.
+  static constexpr uint8_t kPadKey = 0x80;
+  static constexpr uint8_t kNoKey  = 0xFF;
+  static constexpr bool _is_midi_key(const uint8_t key) { return key < kPadKey; }
+
+  void  _key_on(const uint8_t key, const float velocity);
+  void  _key_off(const uint8_t key);
+  bool  _mono_remove(const uint8_t key);
+  float _key_freq(const uint8_t key);
+  float _key_pressure(const uint8_t key) const;
+  uint8_t _voice_for(const uint8_t key);
+  void  _assign_voice(const uint8_t voice_num, const uint8_t key);
+  bool  _is_voice_held(const uint8_t voice_num) const { return _held_voices & (1 << voice_num); }
 
   float _humanized_note_freq(uint8_t note);
+  float _humanized_midi_freq(uint8_t key);
   void _humanize_and_apply(uint8_t voice_num);
   void _update_damping();
 
@@ -183,8 +213,6 @@ private:
   std::default_random_engine _rand_engine;
   std::uniform_int_distribution<uint8_t> _dice;
 
-  std::array<bool, kNotesCount> _note_hold;
-  std::array<bool, kNotesCount> _note_on;
   std::array<float, 2> _reverb_in;
   std::array<float, 2> _reverb_out;
   std::array<float, 2> _bus;
@@ -216,10 +244,23 @@ private:
   float _trans_mult;
   std::array<float, kVoicesCount> _pad_pressure;
   bool _is_mono;
-  std::array<uint8_t, kVoicesCount> _mono_stack;
+  std::array<uint8_t, kNotesCount> _mono_stack;
   uint8_t _mono_stack_size;
   float _current_oct_mult;
   std::array<float, kVoicesCount> _voice_oct_mult;
+
+  // The key each voice played last. Stays set while the string rings out.
+  std::array<uint8_t, kVoicesCount> _voice_key;
+  std::array<uint32_t, kVoicesCount> _voice_age;
+  std::array<uint8_t, kVoicesCount> _hold_ticks;
+  uint32_t _last_age;
+  uint8_t _held_voices; // bit per voice: its pad or MIDI note is down
+
+  // Which key each channel's note started. A later octave shift can't leave it hanging.
+  std::array<std::array<uint8_t, 128>, 16> _midi_key;
+  std::array<uint8_t, 128> _midi_key_count; // notes holding each key down
+  std::array<uint8_t, 128> _midi_velocity;
+  bool _is_sustain_down;
   bool _is_dampen_active;
   float _dampen_pressure;
   daisysp::Svf _body_filter_l;

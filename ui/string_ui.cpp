@@ -152,6 +152,7 @@ void StringUI::Process(DaisySeed& hw) {
             }
 
             if (!_string.IsMono()) {
+                if (_string.IsVoiceMidi(i)) continue; // see ProcessMidiVoices()
                 if (!is_arp_on || _exciter_mode == 1) {
                     _string.SetVoicePressure(i, voice_bow_p);
                     _string.SetVoiceSustain(i, voice_bow_p > 0.001f);
@@ -167,7 +168,7 @@ void StringUI::Process(DaisySeed& hw) {
             }
         }
 
-        if (_string.IsMono()) {
+        if (_string.IsMono() && !_string.IsVoiceMidi(0)) {
             if (!is_arp_on || _exciter_mode == 1) {
                 _string.SetVoicePressure(0, mono_bow_p);
                 _string.SetVoiceSustain(0, mono_bow_p > 0.001f);
@@ -175,6 +176,8 @@ void StringUI::Process(DaisySeed& hw) {
             _string.SetVoiceAftertouch(0, (_exciter_mode == 0 && active_mono >= 0) ? active_mono_press : 0.0f);
         }
     }
+
+    _string.ProcessMidiVoices();
 
     // Single-layer knobs are always active; after a MIDI CC Set()
     // they only take over again once physically moved.
@@ -363,19 +366,29 @@ void StringUI::_process_midi() {
                 }
             }
             break;
-            // TODO: unlike Bass, the string engine's NoteOn/NoteOff take a
-            // scale-degree index (0..7), not a chromatic MIDI note number,
-            // so incoming NoteOn/NoteOff messages aren't forwarded here.
+            // libDaisy turns velocity 0 into a NoteOff
+            case NoteOn: {
+                auto note_msg = msg.AsNoteOn();
+                _string.MidiNoteOn(note_msg.channel, note_msg.note, note_msg.velocity);
+            }
+            break;
+            case NoteOff: {
+                auto note_msg = msg.AsNoteOff();
+                _string.MidiNoteOff(note_msg.channel, note_msg.note);
+            }
+            break;
             // libDaisy reports CC 120 to 127 as ChannelMode, not as ControlChange
             case ChannelMode: {
-                if (msg.cm_type == AllNotesOff || msg.cm_type == AllSoundOff) _string.Reset();
+                if (msg.cm_type == AllNotesOff || msg.cm_type == AllSoundOff) _string.AllNotesOff();
+                else if (msg.cm_type == ResetAllControllers) _string.SetMidiSustain(false);
             }
             break;
             case ControlChange: {
                 auto ctrl_msg = msg.AsControlChange();
                 auto num = ctrl_msg.control_number;
                 auto norm_value = norm(ctrl_msg.value);
-                if (num == 70) { _brightness_value.Set(norm_value); _string.SetBrightness(norm_value); }         // brightness
+                if (num == 64) { _string.SetMidiSustain(ctrl_msg.value >= 64); }
+                else if (num == 70) { _brightness_value.Set(norm_value); _string.SetBrightness(norm_value); }         // brightness
                 else if (num == 71) { _transp_value.Set(norm_value); _string.SetTransp(norm_value); }       // transpose
                 else if (num == 72) { _structure_value.Set(norm_value); _string.SetStructure(norm_value); }    // structure
                 else if (num == 73) { _pattern_value.Set(norm_value); _string.SetPattern(norm_value); }        // pattern

@@ -32,6 +32,9 @@ _trans_mult           { 1.f },
 _is_mono              { false },
 _mono_stack_size      { 0 },
 _current_oct_mult     { 1.f },
+_last_age             { 0 },
+_held_voices          { 0 },
+_is_sustain_down      { false },
 _is_dampen_active     { false },
 _dampen_pressure      { 0.f },
 _clock_tick_counter   { 0 },
@@ -42,8 +45,12 @@ _beat_pulse           { false }
   _damp_offset.fill(0.f);
   _mono_stack.fill(0);
   _voice_oct_mult.fill(1.f);
-  _note_on.fill(false);
-  _note_hold.fill(false);
+  _voice_key.fill(kNoKey);
+  _voice_age.fill(0);
+  _hold_ticks.fill(0);
+  for (auto& keys : _midi_key) keys.fill(kNoKey);
+  _midi_key_count.fill(0);
+  _midi_velocity.fill(0);
   _pad_pressure.fill(0.f);
   _reverb_in.fill(0.f);
   _reverb_out.fill(0.f);
@@ -54,6 +61,8 @@ MAIN_LOOP void String::SetMono(const bool mono) {
   if (_is_mono != mono) {
     _is_mono = mono;
     _mono_stack_size = 0;
+    _held_voices = 0;
+    _voice_key.fill(kNoKey);
     for (auto& v : _vox) {
       v.Reset();
     }
@@ -119,6 +128,7 @@ void String::SetBpm(const float bpm) {
 MAIN_LOOP void String::SetScaleIndex(const uint8_t index) {
   _scale.SetScaleIndex(index);
   for (size_t i = 0; i < kVoicesCount; i++) {
+    if (IsVoiceMidi(i)) continue;
     _vox[i].SetFreq(_scale.FreqAt(i) * _voice_oct_mult[i]);
   }
 }
@@ -220,133 +230,195 @@ void String::SetNoteFreq(const uint8_t note_num) {
 }
 
 MAIN_LOOP void String::NoteOn(const uint8_t num, const float velocity) {
-  if (num < kVoicesCount) {
-    float eff_vel = velocity * (0.15f + 0.85f * _soft_scale);
-    _pad_pressure[num] = eff_vel;
-    if (!_is_arp_on) {
-      if (_is_mono) {
-        // Manage mono note stack (last-note priority)
-        bool already_in = false;
-        for (uint8_t i = 0; i < _mono_stack_size; i++) {
-          if (_mono_stack[i] == num) {
-            for (uint8_t j = i; j + 1 < _mono_stack_size; j++) {
-              _mono_stack[j] = _mono_stack[j + 1];
-            }
-            _mono_stack[_mono_stack_size - 1] = num;
-            already_in = true;
-            break;
-          }
-        }
-        if (!already_in && _mono_stack_size < kVoicesCount) {
-          _mono_stack[_mono_stack_size++] = num;
-        }
-
-        uint8_t target_pad = _mono_stack[_mono_stack_size - 1];
-        _voice_oct_mult[target_pad] = _current_oct_mult;
-        float freq = _scale.FreqAt(target_pad) * _current_oct_mult;
-        _vox[0].SetMult(_trans_mult, false);
-        _humanize_and_apply(0);
-
-        if (_exciter_mode == 2) {
-          // Bow mode: legato portamento transition on single centered voice
-          _vox[0].SetFreq(freq);
-          _vox[0].SetBowPressure(eff_vel);
-        } else if (_exciter_mode == 1) {
-          // Pluck + Bow on hold
-          _vox[0].NoteOn(freq, eff_vel);
-        } else {
-          // Pure Pluck mode: strike new note cleanly on single voice
-          _vox[0].SetSustain(false);
-          _vox[0].SetBowPressure(0.0f);
-          _vox[0].NoteOn(freq, eff_vel);
-        }
-        return;
-      } else {
-        // Poly mode
-        _voice_oct_mult[num] = _current_oct_mult;
-        float freq = _scale.FreqAt(num) * _current_oct_mult;
-        _vox[num].SetMult(_trans_mult, false);
-        _humanize_and_apply(num);
-        if (_exciter_mode == 2) {
-          _vox[num].SetFreq(freq);
-          _vox[num].SetBowPressure(eff_vel);
-        } else {
-          _vox[num].SetSustain(false);
-          _vox[num].SetBowPressure(0.0f);
-          _vox[num].NoteOn(freq, eff_vel);
-        }
-        return;
-      }
-    } else {
-      _voice_oct_mult[num] = _current_oct_mult;
-    }
-  }
-
-  _latch.note_on(num);
-
-  if (!_arp.HasNote()) {
-    Reset();
-  }
-};
+  if (num >= kVoicesCount) return;
+  const float eff_vel = velocity * (0.15f + 0.85f * _soft_scale);
+  _pad_pressure[num] = eff_vel;
+  _voice_oct_mult[num] = _current_oct_mult;
+  _key_on(kPadKey | num, eff_vel);
+}
 
 MAIN_LOOP void String::NoteOff(const uint8_t num) {
-  if (num < kVoicesCount) {
-    _pad_pressure[num] = 0.0f;
-    _vox[num].SetAftertouch(0.0f);
-    if (!_is_arp_on) {
-      if (_is_mono) {
-        // Remove num from mono stack
-        for (uint8_t i = 0; i < _mono_stack_size; i++) {
-          if (_mono_stack[i] == num) {
-            for (uint8_t j = i; j + 1 < _mono_stack_size; j++) {
-              _mono_stack[j] = _mono_stack[j + 1];
-            }
-            _mono_stack_size--;
-            break;
-          }
-        }
+  if (num >= kVoicesCount) return;
+  _pad_pressure[num] = 0.0f;
+  if (!IsVoiceMidi(num)) _vox[num].SetAftertouch(0.0f);
+  _key_off(kPadKey | num);
+}
 
-        if (_mono_stack_size > 0) {
-          // Legato return to top of stack
-          uint8_t prev_pad = _mono_stack[_mono_stack_size - 1];
-          float prev_freq = _scale.FreqAt(prev_pad) * _voice_oct_mult[prev_pad];
-          float prev_press = _pad_pressure[prev_pad];
-          if (prev_press < 0.2f) prev_press = 0.6f;
+MAIN_LOOP void String::MidiNoteOn(const uint8_t channel, const uint8_t note, const uint8_t velocity) {
+  MidiNoteOff(channel, note); // a repeated note-on without a note-off
 
-          if (_exciter_mode == 2) {
-            // Bow mode: legato glide to remaining held note
-            _vox[0].SetFreq(prev_freq);
-            _vox[0].SetBowPressure(prev_press);
-          } else if (_exciter_mode == 1) {
-            // Pluck+Bow mode: if already bowing, glide pitch; do NOT re-pluck!
-            if (_vox[0].IsBowing()) {
-              _vox[0].SetFreq(prev_freq);
-              _vox[0].SetBowPressure(prev_press * 0.65f);
-            }
-          }
-          // In pure Pluck mode (mode 0): never re-pluck on release!
-        } else {
-          // Stack empty - silence bow/sustain
-          _vox[0].SetSustain(false);
-          _vox[0].SetBowPressure(0.0f);
-          _vox[0].SetAftertouch(0.0f);
-        }
-        return;
-      } else {
-        // Poly mode
-        _vox[num].SetSustain(false);
-        _vox[num].SetBowPressure(0.0f);
-      }
-    }
+  // Octave shift, as far as it stays inside the MIDI range
+  uint8_t key = note;
+  for (float m = _current_oct_mult; m > 1.5f && key < 116; m *= 0.5f) key += 12;
+  for (float m = _current_oct_mult; m < 0.75f && key > 11; m *= 2.0f) key -= 12;
+
+  _midi_key[channel][note] = key;
+  _midi_key_count[key]++;
+  _midi_velocity[key] = velocity;
+  _key_on(key, _key_pressure(key) * (0.15f + 0.85f * _soft_scale));
+}
+
+MAIN_LOOP void String::MidiNoteOff(const uint8_t channel, const uint8_t note) {
+  const uint8_t key = _midi_key[channel][note];
+  if (key == kNoKey) return;
+  _midi_key[channel][note] = kNoKey;
+  if (--_midi_key_count[key] == 0 && !_is_sustain_down) _key_off(key);
+}
+
+MAIN_LOOP void String::SetMidiSustain(const bool down) {
+  if (_is_sustain_down == down) return;
+  _is_sustain_down = down;
+  if (down) return;
+  for (uint8_t key = 0; key < kPadKey; key++) {
+    if (_midi_key_count[key] == 0) _key_off(key);
   }
+}
 
+MAIN_LOOP void String::AllNotesOff() {
+  for (auto& keys : _midi_key) keys.fill(kNoKey);
+  _midi_key_count.fill(0);
+  Reset();
+}
+
+MAIN_LOOP void String::ProcessMidiVoices() {
+  if (_is_arp_on || _exciter_mode == 0) return;
+  for (uint8_t i = 0; i < kVoicesCount; i++) {
+    if (!_is_voice_held(i) || !IsVoiceMidi(i)) continue;
+    float pressure = _key_pressure(_voice_key[i]) * (0.25f + 0.75f * _soft_scale);
+    if (_exciter_mode == 1) {
+      // Pluck + Bow: the bow follows ~20 ms after the pluck, as on the pads
+      if (_hold_ticks[i] < 5) { _hold_ticks[i]++; continue; }
+      pressure *= 0.65f;
+    }
+    SetVoicePressure(i, pressure);
+    SetVoiceSustain(i, true);
+  }
+}
+
+MAIN_LOOP void String::_key_on(const uint8_t key, const float velocity) {
   if (_is_arp_on) {
-    _latch.note_off(num);
-    if (!_arp.HasNote()) {
-      Reset();
-    }
+    if (!_is_midi_key(key)) _held_voices |= 1 << (key & ~kPadKey);
+    _latch.note_on(key);
+    if (!_arp.HasNote()) Reset();
+    return;
   }
-};
+
+  if (_is_mono) {
+    // Last-note priority
+    _mono_remove(key);
+    if (_mono_stack_size == kNotesCount) _mono_remove(_mono_stack[0]);
+    _mono_stack[_mono_stack_size++] = key;
+  }
+
+  const uint8_t v = _voice_for(key);
+  _assign_voice(v, key);
+  _held_voices |= 1 << v;
+  _hold_ticks[v] = 0;
+
+  auto& vox = _vox[v];
+  const float freq = _key_freq(key);
+  vox.SetMult(_trans_mult, false);
+  _humanize_and_apply(v);
+
+  if (_exciter_mode == 2) {
+    // Mono glides to the new note. A voice taken over by a MIDI note must not.
+    if (!_is_mono && _is_midi_key(key)) vox.SetSustain(false);
+    vox.SetFreq(freq);
+    vox.SetBowPressure(velocity);
+    return;
+  }
+  // In mono Pluck + Bow the bow keeps going under the new pluck
+  if (!_is_mono || _exciter_mode == 0) {
+    vox.SetSustain(false);
+    vox.SetBowPressure(0.0f);
+  }
+  vox.NoteOn(freq, velocity);
+}
+
+// Does nothing if the key isn't sounding.
+MAIN_LOOP void String::_key_off(const uint8_t key) {
+  if (_is_arp_on) {
+    if (!_is_midi_key(key)) _held_voices &= ~(1 << (key & ~kPadKey));
+    if (!_latch.is_held(key)) return;
+    _latch.note_off(key);
+    if (!_arp.HasNote()) Reset();
+    return;
+  }
+
+  if (_is_mono) {
+    if (!_mono_remove(key) && _is_midi_key(key)) return;
+    auto& vox = _vox[0];
+    if (_mono_stack_size == 0) {
+      _held_voices = 0;
+      vox.SetSustain(false);
+      vox.SetBowPressure(0.0f);
+      vox.SetAftertouch(0.0f);
+      return;
+    }
+
+    // Return to the previous held note without plucking it again
+    const uint8_t prev_key = _mono_stack[_mono_stack_size - 1];
+    _assign_voice(0, prev_key);
+    float pressure = _key_pressure(prev_key);
+    if (!_is_midi_key(prev_key) && pressure < 0.2f) pressure = 0.6f;
+    if (_exciter_mode == 1) pressure *= 0.65f;
+    if (_exciter_mode == 2 || (_exciter_mode == 1 && vox.IsBowing())) {
+      vox.SetFreq(_key_freq(prev_key));
+      vox.SetBowPressure(pressure);
+    } else if (_exciter_mode == 1 && _is_midi_key(prev_key)) {
+      vox.SetFreq(_key_freq(prev_key)); // ProcessMidiVoices() bows it next
+    }
+    return;
+  }
+
+  for (uint8_t i = 0; i < kVoicesCount; i++) {
+    if (_voice_key[i] != key || !_is_voice_held(i)) continue;
+    _held_voices &= ~(1 << i);
+    _vox[i].SetSustain(false);
+    _vox[i].SetBowPressure(0.0f);
+  }
+}
+
+MAIN_LOOP bool String::_mono_remove(const uint8_t key) {
+  uint8_t i = 0;
+  while (i < _mono_stack_size && _mono_stack[i] != key) i++;
+  if (i == _mono_stack_size) return false;
+  _mono_stack_size--;
+  for (; i < _mono_stack_size; i++) _mono_stack[i] = _mono_stack[i + 1];
+  return true;
+}
+
+float String::_key_freq(const uint8_t key) {
+  if (_is_midi_key(key)) return 440.f * powf(2.f, (key - 69) / 12.f);
+  const uint8_t pad = key & ~kPadKey;
+  return _scale.FreqAt(pad) * _voice_oct_mult[pad];
+}
+
+float String::_key_pressure(const uint8_t key) const {
+  return _is_midi_key(key) ? _midi_velocity[key] / 127.f : _pad_pressure[key & ~kPadKey];
+}
+
+void String::_assign_voice(const uint8_t voice_num, const uint8_t key) {
+  _voice_key[voice_num] = key;
+  _voice_age[voice_num] = ++_last_age;
+}
+
+// Pads always play their own string. A MIDI note takes, in this order: the string that
+// played it last, a silent one, the oldest released one, the oldest held one.
+uint8_t String::_voice_for(const uint8_t key) {
+  if (_is_mono) return 0;
+  if (!_is_midi_key(key)) return key & ~kPadKey;
+
+  uint8_t best = 0;
+  uint32_t best_rank = 0;
+  for (uint8_t i = 0; i < kVoicesCount; i++) {
+    if (_voice_key[i] == key) return i;
+    uint32_t rank = (_last_age - _voice_age[i]) & 0x3FFFFFFF;
+    if (!_is_voice_held(i)) rank |= _vox[i].IsActive() ? 0x40000000 : 0x80000000;
+    if (rank > best_rank) { best_rank = rank; best = i; }
+  }
+  return best;
+}
 
 MAIN_LOOP void String::Reset() {
   _trigger.Reset();
@@ -354,6 +426,7 @@ MAIN_LOOP void String::Reset() {
   _arp.Clear();
   _latch.clear();
   _mono_stack_size = 0;
+  _held_voices = 0;
   _voice_oct_mult.fill(_current_oct_mult);
   _bright_offset.fill(0.f);
   _struct_offset.fill(0.f);
@@ -487,26 +560,31 @@ void String::_on_clock_tick(const bool /*external*/) {
   }
 };
 
-void String::_on_latch_note_on(void* self, uint8_t num) {
-  static_cast<String*>(self)->_arp.NoteOn(num, 127);
+void String::_on_latch_note_on(void* self, uint8_t key) {
+  static_cast<String*>(self)->_arp.NoteOn(key, 127);
 }
-void String::_on_latch_note_off(void* self, uint8_t num) {
-  static_cast<String*>(self)->_arp.NoteOff(num);
+void String::_on_latch_note_off(void* self, uint8_t key) {
+  static_cast<String*>(self)->_arp.NoteOff(key);
 }
 
-void String::_on_arp_note_on(uint8_t num, uint8_t vel) {
-  if (num >= kVoicesCount) return;
-  uint8_t voice_idx = _is_mono ? 0 : num;
+void String::_on_arp_note_on(uint8_t key, uint8_t /*vel*/) {
+  const uint8_t voice_idx = _voice_for(key);
+  _assign_voice(voice_idx, key);
   if (_is_mono) {
     for (size_t i = 1; i < kVoicesCount; i++) {
       _vox[i].Reset();
     }
   }
   _vox[voice_idx].SetMult(_trans_mult, false);
-  auto base_f = _is_arp_on ? _humanized_note_freq(num) : _scale.FreqAt(num);
-  auto freq = base_f * _voice_oct_mult[num];
+  float freq;
+  if (_is_midi_key(key)) {
+    freq = _humanized_midi_freq(key);
+  } else {
+    const uint8_t num = key & ~kPadKey;
+    freq = (_is_arp_on ? _humanized_note_freq(num) : _scale.FreqAt(num)) * _voice_oct_mult[num];
+  }
   _humanize_and_apply(voice_idx);
-  float p = _pad_pressure[num];
+  const float p = _key_pressure(key);
 
   if (_exciter_mode == 2) {
     // Pure Bow mode: musical, singing stick-slip bowing excitation.
@@ -536,22 +614,26 @@ void String::_on_arp_note_on(uint8_t num, uint8_t vel) {
   }
 };
 
-void String::_on_arp_note_off(uint8_t num) {
+void String::_on_arp_note_off(uint8_t key) {
+  const uint8_t num = key & ~kPadKey;
+  const bool is_pad = !_is_midi_key(key) && num < kVoicesCount;
+  const bool is_pad_held = is_pad && _pad_pressure[num] > 0.08f;
   if (_is_mono) {
-    if (_exciter_mode == 2 || (_exciter_mode == 1 && _pad_pressure[num] > 0.08f)) {
+    if (_exciter_mode == 2 || (_exciter_mode == 1 && is_pad_held)) {
       // In Bow mode or sustained Pluck+Bow when physically holding pad: sustain bow across steps!
       return;
     }
     _vox[0].SetBowPressure(0.0f);
     _vox[0].SetSustain(false);
   } else {
-    if (num < kVoicesCount) {
-      if (_exciter_mode == 1 && _pad_pressure[num] > 0.08f) {
-        // Voice is physically held down by finger: do not kill bow sustain on note-off!
-        return;
-      }
-      _vox[num].SetBowPressure(0.0f);
-      _vox[num].SetSustain(false);
+    // Voice is physically held down by finger: do not kill bow sustain on note-off!
+    if (_exciter_mode == 1 && is_pad_held) return;
+    for (uint8_t i = 0; i < kVoicesCount; i++) {
+      // A pad ends its own string, unless a MIDI note has taken it over
+      const bool is_own = is_pad ? (i == num && !IsVoiceMidi(i)) : _voice_key[i] == key;
+      if (!is_own) continue;
+      _vox[i].SetBowPressure(0.0f);
+      _vox[i].SetSustain(false);
     }
   }
 }
@@ -586,6 +668,13 @@ float String::_humanized_note_freq(uint8_t note) {
     return freq; // 60% of freq passes through unchanged
   }
 };
+
+// MIDI notes keep their pitch class: S34 only adds octave jumps.
+float String::_humanized_midi_freq(uint8_t key) {
+  const float freq = _key_freq(key);
+  if (_human_note_chance <= 2 || _dice(_rand_engine) >= _human_note_chance) return freq;
+  return (_dice(_rand_engine) < 50) ? freq * .5f : freq * 2.f;
+}
 
 void String::_humanize_and_apply(uint8_t voice_num) {
   if (voice_num >= kVoicesCount) return;

@@ -9,7 +9,7 @@ Read this file first, then open only the spec you need.
 | [core-dsp.md](core-dsp.md) | `String` engine, `Vox` voice, `FastString` waveguide, exciter modes, poly/mono, master bus, arpeggiator / clock / pattern / latch, scales | `string/` |
 | [ui.md](ui.md) | `StringUI`: control mapping, modifier layers, pressure routing, soft takeover (`MValue`), LED feedback | `ui/` |
 | [hardware.md](hardware.md) | Pins, MPR121 touch controller, pad signal processing, ADC knobs, switches, audio config, build/flash/debug, flash budget | `touch/`, `TouchString.cpp`, `Makefile` |
-| [midi.md](midi.md) | USB MIDI input: CC map, clock sync (TO + P03), limitations | `ui/string_ui.cpp` (`_process_midi`), `string/synclock.*` |
+| [midi.md](midi.md) | USB MIDI input: notes, CC map, clock sync (TO + P03), limitations | `ui/string_ui.cpp` (`_process_midi`), `string/synclock.*` |
 
 ## Architecture in one picture
 
@@ -67,8 +67,8 @@ lib/DaisySP         submodule (needs USE_DAISYSP_LGPL=1 for ReverbSc)
 
 1. **Flash is nearly full.** `TouchString.bin` is 126–130 KB (130 240 B for the committed release) of the Seed's 131 072 B internal flash (`APP_TYPE=BOOT_NONE`). Any feature adding code size may fail to link. Options: trim code, avoid new `std::` heavy templates/`<random>` engines, or switch to `APP_TYPE=BOOT_SRAM`/`BOOT_QSPI` (requires Daisy bootloader). See [hardware.md § Flash budget](hardware.md#flash-budget).
 2. **CPU budget:** 7 waveguide voices + ReverbSc per sample. `Vox`/`FastString` recompute expensive coefficients (`powf`, `atanf`) only on parameter change past thresholds and mark them `noinline`. Keep that pattern.
-3. **Voice ↔ pad identity.** Poly mode uses fixed voice = scale degree = pad (`voice i` ↔ `P(03+i)`); there is no voice allocator. Mono mode uses only `_vox[0]`.
-4. **Note numbers are scale-degree indices 0..6**, not MIDI note numbers.
+3. **Voice ↔ pad identity.** In poly mode a pad always plays its own voice = scale degree (`voice i` ↔ `P(03+i)`). MIDI notes are allocated to free voices (`String::_voice_for`). Mono mode uses only `_vox[0]`.
+4. **Pad note numbers are scale-degree indices 0..6.** MIDI notes are chromatic. Inside the engine both are *keys* ([core-dsp.md §4.2](core-dsp.md#42-poly-vs-mono-setmono-toggled-from-ui)).
 5. **No persistence.** Nothing is saved to flash/QSPI; all state resets on power-up (scale 0 Amara, octave 0, poly, internal clock at 120 BPM, reverb 0).
 6. No tests, no host build. Verification = build with `make`, flash, play.
 
