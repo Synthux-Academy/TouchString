@@ -26,7 +26,7 @@ Read this file first, then open only the spec you need.
 
 Global objects in [TouchString.cpp](../TouchString.cpp): `DaisySeed hw`, `Touch touch`, `String engine`, `StringUI ui(touch, engine)`.
 
-Init order: `hw.Init()` → block size 48 / SR 48 kHz → `touch.Init(hw)` → 40× `touch.Process()` warm-up (3 ms apart) → `engine.Init(sr, block)` → `ui.Init(hw)` → `hw.StartAudio()` → loop `ui.Process(hw); System::Delay(4)`.
+Init order: `hw.Init(true)` (480 MHz) → block size 48 / SR 48 kHz → `touch.Init(hw)` → 40× `touch.Process()` warm-up (3 ms apart) → `engine.Init(sr, block)` → `ui.Init(hw)` → `hw.StartAudio()` → loop `ui.Process(hw); System::Delay(4)`.
 
 ### Threading model (important)
 
