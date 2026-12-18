@@ -26,7 +26,7 @@ void AudioCallback(
 };
 
 int main(void) {
-	hw.Init();
+	hw.Init(true); // 480 MHz, the default is 400 MHz
 	// 48-sample block size (~1.0ms @ 48kHz) optimizes CPU interrupt overhead
 	// for 7-voice physical modeling waveguides while preserving sub-millisecond touch latency.
 	hw.SetAudioBlockSize(48);
