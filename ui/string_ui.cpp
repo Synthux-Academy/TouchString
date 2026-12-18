@@ -44,7 +44,7 @@ void StringUI::Process(DaisySeed& hw) {
     _touch.Process();
     _is_to_touched = _touch.pads().IsTouched(10);
     _is_ch_touched = _touch.pads().IsTouched(11);
-    // Recalibration clears pad state without release callbacks
+    // Covers a P03 state cleared without reaching _on_pad_release
     if (!_touch.pads().IsTouched(kFirstNotePad)) _is_ext_sync_pad_held = false;
 
     // Baseline Recalibration: Touch both modifier pads (P10 & P11) simultaneously for ~0.5s
