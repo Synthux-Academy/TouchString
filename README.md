@@ -16,6 +16,7 @@ Polyphonic physical modeling string synthesizer for the Synthux Touch synthesize
   - Hold P10 + P00 - Tempo down (−10 BPM)
   - Hold P10 + P02 - Tempo up (+10 BPM)
   - Hold P10 + P03 - Toggle external MIDI clock sync (4 quick blinks = External, 1 long blink = Internal)
+  - Hold P10 + P04 - Toggle MPE (4 quick blinks = On, 1 long blink = Off)
   - Hold P10 + S33 - Pattern Shift
   - Hold P10 + S35 - Reverb Mix
   - Hold P10 + S36 - External Audio Input Volume
@@ -81,6 +82,7 @@ The onboard LED provides rich visual feedback:
 - **Voice Mode**: Double blink = Mono, single long blink = Poly.
 - **Tap Tempo**: Flashes instantly on valid taps to confirm tempo sync.
 - **Clock Source**: 4 quick blinks = external MIDI clock sync on, 1 long blink = back to internal clock.
+- **MPE**: 4 quick blinks = on, 1 long blink = off.
 - **Recalibration**: 3 rapid blinks confirm capacitive sensor baseline reset.
 
 ### MIDI
@@ -90,22 +92,34 @@ TouchString appears as a USB MIDI device when connected via the Daisy Seed's USB
 - **Strings**: MIDI notes share the 7 strings with the pads and use free strings first. Mono mode, the arpeggiator and latch work as on the pads.
 - **Bow**: In the two bow modes, velocity sets the bow pressure for as long as the key is held.
 - **Notes knob (S34)**: Adds only octave jumps to MIDI notes, no random scale notes.
+- **Pitch bend**: ±2 semitones for all strings, pads included.
+- **Aftertouch** (channel or per note): Adds bow pressure in the bow modes, vibrato in Pluck mode.
 
 | CC | Control |
 |---|---|
+| 1, 2, 11 | Bow pressure for held notes and pads, vibrato for MIDI notes in Pluck mode |
 | 64 | Sustain pedal for MIDI notes |
 | 70 | S30 **Brightness** |
 | 71 | S31 **Pitch** |
 | 72 | S32 **Timbre** |
 | 73 | S33 **Density** |
-| 74 | S34 **Notes** |
+| 74 | S34 **Notes** (with MPE on: only on channel 1) |
 | 75 | S35 **String** |
 | 76 | S37 **Damp** |
 | 77 | **Reverb Mix** (TO + S35) |
 | 78 | **Pattern Shift** (TO + S33) |
 | 79 | S36 **Drive / Volume** |
-| 121 | Reset controllers (releases the sustain pedal) |
+| 80 | Dampen, like squeezing P01 |
+| 121 | Reset bend, pressure, slide, dampen and sustain |
 | 120, 123 | All Notes Off (stops bowed strings and clears the arpeggiator) |
+
+#### MPE
+MPE is off at startup, so every channel plays chords. Switch it on with P10 + P04, or let the controller do it with the MPE setup message. Switching stops all notes.
+
+- **Note channels (2 to 16)**: Each note has its own bend (±48 semitones), pressure (bow or vibrato) and slide (CC 74, brightness).
+- **Master channel (1)**: Pitch bend, CC 1, 2, 11 and CC 80 affect all notes.
+- **Bend range**: Set the controller to ±48 semitones, or let it send its range (RPN 0).
+- **Zone**: Only the lower zone is supported (master channel 1).
 
 - **Soft Takeover**: A value set via MIDI CC is kept until the corresponding knob or fader is moved; from then on the physical control takes over again.
 - **MIDI Clock Sync**: Hold P10 + P03 to toggle external MIDI clock sync. When on, the arpeggiator follows incoming MIDI clock and starts on the next clock pulse; if the clock stops for more than a second, the pattern restarts with the next pulse.

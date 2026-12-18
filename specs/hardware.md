@@ -111,7 +111,7 @@ make program           # ST-Link via openocd
 Linker script `STM32H750IB_flash.lds` (`APP_TYPE = BOOT_NONE`, default): **FLASH 128 KiB = 131 072 B** at 0x08000000. Current binaries: `build/TouchString.bin` 128 184 B (97.8 %, after the new clock), committed root `TouchString.bin` 130 240 B (~0.8 KiB free). Effectively full.
 
 Before adding features:
-- `String` functions that only run at startup or in the main loop are marked `MAIN_LOOP` in `string.cpp`, which compiles them for size. Don't mark anything the audio callback calls.
+- `String` functions that only run at startup or in the main loop are marked `MAIN_LOOP` in `string.cpp`, which compiles them for size. Functions that run once per arp step in the audio callback are marked `PER_NOTE`, also for size. Don't mark anything that runs per sample or per block.
 - Check the size after `make` (`arm-none-eabi-size build/TouchString.elf`). Link errors like "region FLASH overflowed" mean you're over.
 - Cheap savings: remove dead code listed in [core-dsp.md §7](core-dsp.md#7-invariants--gotchas); avoid extra `<random>` engines/distributions, `std::function`, `printf`-style formatting, new `powf`/`expf` call sites pulling in libm variants.
 - Bigger room: build with `APP_TYPE = BOOT_SRAM` (512 KB, code copied from QSPI) or `BOOT_QSPI` — requires flashing the Daisy bootloader first (`make program-boot`) and changes the flashing workflow for end users; coordinate with maintainers.

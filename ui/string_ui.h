@@ -29,7 +29,8 @@ public:
     _last_to_touch_time { 0 },
     _recal_counter { 0 },
     _recal_latched { false },
-    _is_ext_sync_pad_held { false }
+    _gesture_pads { 0 },
+    _rpn { kNoRpn }
      {
          _hold_ticks.fill(0);
      }
@@ -46,6 +47,16 @@ private:
         _blink_off_ticks = off_ticks;
         _blink_is_on = true;
         _blink_pulse_timer = on_ticks;
+    }
+
+    void _trigger_toggle_blinks(const bool on) {
+        if (on) _trigger_blink_pattern(4, 5, 5);  // 4 quick blinks = on
+        else _trigger_blink_pattern(1, 50, 0);    // 1 long blink = off
+    }
+
+    void _set_mpe(const bool on) {
+        _string.SetMpe(on);
+        _trigger_toggle_blinks(on);
     }
 
     void _trigger_scale_blinks(uint8_t scale_idx) {
@@ -125,9 +136,9 @@ private:
         _string.SetCurrentOctaveMult(mult);
     }
 
-    // P03 touched as part of the TO + P03 external sync gesture is not a note
+    // A pad touched as part of a TO + P03 / P04 gesture is not a note
     bool _is_note_pad_touched(uint8_t note_num) const {
-        if (note_num == 0 && _is_ext_sync_pad_held) return false;
+        if (_gesture_pads & (1 << note_num)) return false;
         return _touch.pads().IsTouched(note_num + kFirstNotePad);
     }
 
@@ -176,7 +187,9 @@ private:
     uint32_t _last_to_touch_time;
     uint16_t _recal_counter;
     bool _recal_latched;
-    bool _is_ext_sync_pad_held;
+    uint8_t _gesture_pads; // bit per note pad
+    static constexpr uint16_t kNoRpn = 0x3FFF;
+    uint16_t _rpn;         // selected with CC 101 / 100
 };
 
 };

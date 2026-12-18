@@ -5,6 +5,8 @@ using namespace synthux;
 
 // Optimized for size. For code that runs at startup or in the main loop, never in the audio callback.
 #define MAIN_LOOP __attribute__((cold))
+// Also optimized for size. Runs in the audio callback, but only once per arp step.
+#define PER_NOTE __attribute__((cold))
 
 MAIN_LOOP String::String():
 _trigger              { Trigger(kPPQN) },
@@ -35,6 +37,12 @@ _current_oct_mult     { 1.f },
 _last_age             { 0 },
 _held_voices          { 0 },
 _is_sustain_down      { false },
+_is_mpe               { false },
+_is_midi_bow_active   { false },
+_midi_bow             { 0.f },
+_midi_dampen          { 0.f },
+_pad_dampen           { 0.f },
+_bend_range           { 2, 48 },
 _is_dampen_active     { false },
 _dampen_pressure      { 0.f },
 _clock_tick_counter   { 0 },
@@ -51,6 +59,13 @@ _beat_pulse           { false }
   for (auto& keys : _midi_key) keys.fill(kNoKey);
   _midi_key_count.fill(0);
   _midi_velocity.fill(0);
+  _midi_channel.fill(0);
+  _channel_bend.fill(1.f);
+  _channel_slide.fill(0.f);
+  _voice_channel.fill(0);
+  _voice_bend.fill(1.f);
+  _voice_slide.fill(0.f);
+  _voice_pressure.fill(-1.f);
   _pad_pressure.fill(0.f);
   _reverb_in.fill(0.f);
   _reverb_out.fill(0.f);
@@ -154,11 +169,19 @@ MAIN_LOOP void String::_update_damping() {
 }
 
 MAIN_LOOP void String::SetDampenPad(const bool active, const float pressure) {
-  if (active == _is_dampen_active && !active) return;
+  _pad_dampen = active ? pressure : 0.0f;
+  _update_dampen();
+}
+
+// The pad and CC 80 both dampen, the stronger one counts.
+MAIN_LOOP void String::_update_dampen() {
+  const float pressure = fmaxf(_pad_dampen, _midi_dampen);
+  const bool active = pressure > 0.0f;
+  if (!active && !_is_dampen_active) return;
   _is_dampen_active = active;
-  _dampen_pressure = active ? pressure : 0.0f;
+  _dampen_pressure = pressure;
   _update_damping();
-  if (active && pressure > 0.40f) {
+  if (pressure > 0.40f) {
     for (auto& v : _vox) {
       v.SetBowPressure(0.0f);
       v.SetSustain(false);
@@ -169,9 +192,12 @@ MAIN_LOOP void String::SetDampenPad(const bool active, const float pressure) {
 MAIN_LOOP void String::SetBrightness(const float value) {
   if (fabsf(value - _brightness) < 0.0005f) return;
   _brightness = value;
-  for (size_t i = 0; i < kVoicesCount; i++) {
-    _vox[i].SetBrightness(daisysp::fclamp(value + _bright_offset[i], 0.f, 1.f));
-  }
+  for (size_t i = 0; i < kVoicesCount; i++) _update_brightness(i);
+}
+
+PER_NOTE void String::_update_brightness(const uint8_t voice_num) {
+  const float value = _brightness + _bright_offset[voice_num] + _voice_slide[voice_num];
+  _vox[voice_num].SetBrightness(daisysp::fclamp(value, 0.f, 1.f));
 }
 
 MAIN_LOOP void String::SetStructure(const float value) {
@@ -255,6 +281,7 @@ MAIN_LOOP void String::MidiNoteOn(const uint8_t channel, const uint8_t note, con
   _midi_key[channel][note] = key;
   _midi_key_count[key]++;
   _midi_velocity[key] = velocity;
+  _midi_channel[key] = MidiZoneChannel(channel);
   _key_on(key, _key_pressure(key) * (0.15f + 0.85f * _soft_scale));
 }
 
@@ -262,15 +289,108 @@ MAIN_LOOP void String::MidiNoteOff(const uint8_t channel, const uint8_t note) {
   const uint8_t key = _midi_key[channel][note];
   if (key == kNoKey) return;
   _midi_key[channel][note] = kNoKey;
-  if (--_midi_key_count[key] == 0 && !_is_sustain_down) _key_off(key);
+  const bool is_last = --_midi_key_count[key] == 0;
+  if (_is_sustain_down) return;
+  // With MPE the same pitch on two channels plays two strings. Mono and arp hold a pitch once.
+  const bool is_own_voice = _is_mpe && !_is_mono && !_is_arp_on;
+  if (is_last || is_own_voice) _key_off(key, MidiZoneChannel(channel));
 }
 
 MAIN_LOOP void String::SetMidiSustain(const bool down) {
   if (_is_sustain_down == down) return;
   _is_sustain_down = down;
   if (down) return;
-  for (uint8_t key = 0; key < kPadKey; key++) {
-    if (_midi_key_count[key] == 0) _key_off(key);
+  if (_is_arp_on || _is_mono) {
+    for (uint8_t key = 0; key < kPadKey; key++) {
+      if (_midi_key_count[key] == 0) _key_off(key);
+    }
+    return;
+  }
+  for (uint8_t i = 0; i < kVoicesCount; i++) {
+    if (_is_voice_held(i) && IsVoiceMidi(i) && !_is_voice_key_down(i)) _release_voice(i);
+  }
+}
+
+MAIN_LOOP bool String::_is_voice_key_down(const uint8_t voice_num) const {
+  const uint8_t key = _voice_key[voice_num];
+  if (!_is_mpe) return _midi_key_count[key] > 0;
+  for (const uint8_t k : _midi_key[_voice_channel[voice_num]]) {
+    if (k == key) return true;
+  }
+  return false;
+}
+
+MAIN_LOOP void String::SetMpe(const bool on) {
+  _bend_range = { 2, 48 };
+  if (_is_mpe == on) return;
+  AllNotesOff();
+  ResetMidiControllers();
+  _is_mpe = on;
+}
+
+MAIN_LOOP void String::MidiPitchBend(const uint8_t channel, const int16_t value) {
+  const uint8_t ch = MidiZoneChannel(channel);
+  const float bend = powf(2.f, value * _bend_range[ch > 0] / (8192.f * 12.f));
+  _channel_bend[ch] = bend;
+  for (uint8_t i = 0; i < kVoicesCount; i++) {
+    if (ch > 0) {
+      if (_voice_channel[i] != ch || !_is_voice_held(i)) continue;
+      _voice_bend[i] = bend;
+    }
+    _update_bend(i);
+  }
+}
+
+MAIN_LOOP void String::SetMidiBendRange(const uint8_t channel, const uint8_t semitones) {
+  _bend_range[MidiZoneChannel(channel) > 0] = std::min<uint8_t>(semitones, 96);
+}
+
+MAIN_LOOP void String::MidiPressure(const uint8_t channel, const float value) {
+  const uint8_t ch = MidiZoneChannel(channel);
+  for (uint8_t i = 0; i < kVoicesCount; i++) {
+    if (_voice_channel[i] == ch) _voice_pressure[i] = value;
+  }
+}
+
+MAIN_LOOP void String::MidiNotePressure(const uint8_t channel, const uint8_t note, const float value) {
+  for (uint8_t i = 0; i < kVoicesCount; i++) {
+    if (_voice_key[i] == _midi_key[channel][note]) _voice_pressure[i] = value;
+  }
+}
+
+MAIN_LOOP void String::MidiSlide(const uint8_t channel, const float offset) {
+  _channel_slide[channel] = offset;
+  for (uint8_t i = 0; i < kVoicesCount; i++) {
+    if (_voice_channel[i] != channel || !_is_voice_held(i)) continue;
+    _voice_slide[i] = offset;
+    _update_brightness(i);
+  }
+}
+
+MAIN_LOOP void String::SetMidiBow(const float value) {
+  // Hosts often send a 0 at startup, which must not silence the bow
+  if (value > 0.f) _is_midi_bow_active = true;
+  _midi_bow = value;
+}
+
+MAIN_LOOP void String::SetMidiDampen(const float value) {
+  _midi_dampen = value;
+  _update_dampen();
+}
+
+MAIN_LOOP void String::ResetMidiControllers() {
+  SetMidiSustain(false);
+  SetMidiDampen(0.f);
+  _is_midi_bow_active = false;
+  _midi_bow = 0.f;
+  _channel_bend.fill(1.f);
+  _channel_slide.fill(0.f);
+  _voice_bend.fill(1.f);
+  _voice_slide.fill(0.f);
+  _voice_pressure.fill(-1.f);
+  for (uint8_t i = 0; i < kVoicesCount; i++) {
+    _update_bend(i);
+    _update_brightness(i);
   }
 }
 
@@ -281,17 +401,38 @@ MAIN_LOOP void String::AllNotesOff() {
 }
 
 MAIN_LOOP void String::ProcessMidiVoices() {
-  if (_is_arp_on || _exciter_mode == 0) return;
+  const float scale = 0.25f + 0.75f * _soft_scale;
+  if (_is_arp_on) {
+    if (!_is_midi_bow_active || _exciter_mode == 0) return;
+    for (uint8_t i = 0; i < kVoicesCount; i++) {
+      if (_vox[i].IsBowing()) SetVoicePressure(i, _midi_bow * scale);
+    }
+    return;
+  }
+
   for (uint8_t i = 0; i < kVoicesCount; i++) {
     if (!_is_voice_held(i) || !IsVoiceMidi(i)) continue;
-    float pressure = _key_pressure(_voice_key[i]) * (0.25f + 0.75f * _soft_scale);
-    if (_exciter_mode == 1) {
-      // Pluck + Bow: the bow follows ~20 ms after the pluck, as on the pads
-      if (_hold_ticks[i] < 5) { _hold_ticks[i]++; continue; }
+    const float live = fmaxf(_voice_pressure[i], _is_midi_bow_active ? _midi_bow : -1.f);
+    if (_exciter_mode == 0) {
+      if (live >= 0.f) _vox[i].SetMidiAftertouch(live);
+      continue;
+    }
+
+    float pressure = _key_pressure(_voice_key[i]);
+    const bool is_pluck_bow = _exciter_mode == 1;
+    if (is_pluck_bow) {
+      // The bow follows ~20 ms after the pluck, as on the pads
+      if (_hold_ticks[i] < 5) { _hold_ticks[i]++; pressure = 0.f; }
       pressure *= 0.65f;
     }
-    SetVoicePressure(i, pressure);
-    SetVoiceSustain(i, true);
+    if (live >= 0.f) {
+      const float live_pressure = is_pluck_bow ? live * 0.85f : live;
+      // MPE and the bow CCs replace the velocity, keyboard aftertouch only adds to it
+      const bool is_replacing = _is_midi_bow_active || _voice_channel[i] > 0;
+      pressure = is_replacing ? live_pressure : fmaxf(pressure, live_pressure);
+    }
+    SetVoicePressure(i, pressure * scale);
+    SetVoiceSustain(i, pressure > 0.001f);
   }
 }
 
@@ -336,7 +477,7 @@ MAIN_LOOP void String::_key_on(const uint8_t key, const float velocity) {
 }
 
 // Does nothing if the key isn't sounding.
-MAIN_LOOP void String::_key_off(const uint8_t key) {
+MAIN_LOOP void String::_key_off(const uint8_t key, const uint8_t channel) {
   if (_is_arp_on) {
     if (!_is_midi_key(key)) _held_voices &= ~(1 << (key & ~kPadKey));
     if (!_latch.is_held(key)) return;
@@ -349,16 +490,15 @@ MAIN_LOOP void String::_key_off(const uint8_t key) {
     if (!_mono_remove(key) && _is_midi_key(key)) return;
     auto& vox = _vox[0];
     if (_mono_stack_size == 0) {
-      _held_voices = 0;
-      vox.SetSustain(false);
-      vox.SetBowPressure(0.0f);
-      vox.SetAftertouch(0.0f);
+      _release_voice(0);
       return;
     }
 
     // Return to the previous held note without plucking it again
     const uint8_t prev_key = _mono_stack[_mono_stack_size - 1];
+    const float slide = _voice_slide[0];
     _assign_voice(0, prev_key);
+    if (slide != _voice_slide[0]) _update_brightness(0);
     float pressure = _key_pressure(prev_key);
     if (!_is_midi_key(prev_key) && pressure < 0.2f) pressure = 0.6f;
     if (_exciter_mode == 1) pressure *= 0.65f;
@@ -372,11 +512,15 @@ MAIN_LOOP void String::_key_off(const uint8_t key) {
   }
 
   for (uint8_t i = 0; i < kVoicesCount; i++) {
-    if (_voice_key[i] != key || !_is_voice_held(i)) continue;
-    _held_voices &= ~(1 << i);
-    _vox[i].SetSustain(false);
-    _vox[i].SetBowPressure(0.0f);
+    if (_voice_key[i] == key && _voice_channel[i] == channel && _is_voice_held(i)) _release_voice(i);
   }
+}
+
+MAIN_LOOP void String::_release_voice(const uint8_t voice_num) {
+  _held_voices &= ~(1 << voice_num);
+  _vox[voice_num].SetSustain(false);
+  _vox[voice_num].SetBowPressure(0.0f);
+  _vox[voice_num].SetAftertouch(0.0f);
 }
 
 MAIN_LOOP bool String::_mono_remove(const uint8_t key) {
@@ -388,7 +532,7 @@ MAIN_LOOP bool String::_mono_remove(const uint8_t key) {
   return true;
 }
 
-float String::_key_freq(const uint8_t key) {
+PER_NOTE float String::_key_freq(const uint8_t key) {
   if (_is_midi_key(key)) return 440.f * powf(2.f, (key - 69) / 12.f);
   const uint8_t pad = key & ~kPadKey;
   return _scale.FreqAt(pad) * _voice_oct_mult[pad];
@@ -398,21 +542,27 @@ float String::_key_pressure(const uint8_t key) const {
   return _is_midi_key(key) ? _midi_velocity[key] / 127.f : _pad_pressure[key & ~kPadKey];
 }
 
-void String::_assign_voice(const uint8_t voice_num, const uint8_t key) {
+PER_NOTE void String::_assign_voice(const uint8_t voice_num, const uint8_t key) {
+  const uint8_t ch = _is_midi_key(key) ? _midi_channel[key] : 0;
   _voice_key[voice_num] = key;
   _voice_age[voice_num] = ++_last_age;
+  _voice_channel[voice_num] = ch;
+  _voice_pressure[voice_num] = -1.f;
+  _voice_slide[voice_num] = _channel_slide[ch];
+  _voice_bend[voice_num] = ch > 0 ? _channel_bend[ch] : 1.f;
+  _update_bend(voice_num);
 }
 
 // Pads always play their own string. A MIDI note takes, in this order: the string that
 // played it last, a silent one, the oldest released one, the oldest held one.
-uint8_t String::_voice_for(const uint8_t key) {
+PER_NOTE uint8_t String::_voice_for(const uint8_t key) {
   if (_is_mono) return 0;
   if (!_is_midi_key(key)) return key & ~kPadKey;
 
   uint8_t best = 0;
   uint32_t best_rank = 0;
   for (uint8_t i = 0; i < kVoicesCount; i++) {
-    if (_voice_key[i] == key) return i;
+    if (_voice_key[i] == key && _voice_channel[i] == _midi_channel[key]) return i;
     uint32_t rank = (_last_age - _voice_age[i]) & 0x3FFFFFFF;
     if (!_is_voice_held(i)) rank |= _vox[i].IsActive() ? 0x40000000 : 0x80000000;
     if (rank > best_rank) { best_rank = rank; best = i; }
@@ -567,7 +717,7 @@ void String::_on_latch_note_off(void* self, uint8_t key) {
   static_cast<String*>(self)->_arp.NoteOff(key);
 }
 
-void String::_on_arp_note_on(uint8_t key, uint8_t /*vel*/) {
+PER_NOTE void String::_on_arp_note_on(uint8_t key, uint8_t /*vel*/) {
   const uint8_t voice_idx = _voice_for(key);
   _assign_voice(voice_idx, key);
   if (_is_mono) {
@@ -614,7 +764,7 @@ void String::_on_arp_note_on(uint8_t key, uint8_t /*vel*/) {
   }
 };
 
-void String::_on_arp_note_off(uint8_t key) {
+PER_NOTE void String::_on_arp_note_off(uint8_t key) {
   const uint8_t num = key & ~kPadKey;
   const bool is_pad = !_is_midi_key(key) && num < kVoicesCount;
   const bool is_pad_held = is_pad && _pad_pressure[num] > 0.08f;
@@ -638,7 +788,7 @@ void String::_on_arp_note_off(uint8_t key) {
   }
 }
 
-float String::_humanized_note_freq(uint8_t note) {
+PER_NOTE float String::_humanized_note_freq(uint8_t note) {
   auto freq = _scale.FreqAt(note);
   if (_human_note_chance <= 2) return freq;
 
@@ -670,13 +820,13 @@ float String::_humanized_note_freq(uint8_t note) {
 };
 
 // MIDI notes keep their pitch class: S34 only adds octave jumps.
-float String::_humanized_midi_freq(uint8_t key) {
+PER_NOTE float String::_humanized_midi_freq(uint8_t key) {
   const float freq = _key_freq(key);
   if (_human_note_chance <= 2 || _dice(_rand_engine) >= _human_note_chance) return freq;
   return (_dice(_rand_engine) < 50) ? freq * .5f : freq * 2.f;
 }
 
-void String::_humanize_and_apply(uint8_t voice_num) {
+PER_NOTE void String::_humanize_and_apply(uint8_t voice_num) {
   if (voice_num >= kVoicesCount) return;
   if (_human_string_chance > 2) {
     auto chance_dice = _dice(_rand_engine);
@@ -699,7 +849,7 @@ void String::_humanize_and_apply(uint8_t voice_num) {
     _struct_offset[voice_num] = 0.f;
     _damp_offset[voice_num]   = 0.f;
   }
-  _vox[voice_num].SetBrightness(daisysp::fclamp(_brightness + _bright_offset[voice_num], 0.f, 1.f));
+  _update_brightness(voice_num);
   _vox[voice_num].SetStructure(daisysp::fclamp(_structure + _struct_offset[voice_num], 0.f, 1.f));
   float base_d = _damping * (0.25f + 0.75f * _soft_scale);
   if (_is_dampen_active) {

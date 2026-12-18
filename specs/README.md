@@ -9,7 +9,7 @@ Read this file first, then open only the spec you need.
 | [core-dsp.md](core-dsp.md) | `String` engine, `Vox` voice, `FastString` waveguide, exciter modes, poly/mono, master bus, arpeggiator / clock / pattern / latch, scales | `string/` |
 | [ui.md](ui.md) | `StringUI`: control mapping, modifier layers, pressure routing, soft takeover (`MValue`), LED feedback | `ui/` |
 | [hardware.md](hardware.md) | Pins, MPR121 touch controller, pad signal processing, ADC knobs, switches, audio config, build/flash/debug, flash budget | `touch/`, `TouchString.cpp`, `Makefile` |
-| [midi.md](midi.md) | USB MIDI input: notes, CC map, clock sync (TO + P03), limitations | `ui/string_ui.cpp` (`_process_midi`), `string/synclock.*` |
+| [midi.md](midi.md) | USB MIDI input: notes, MPE (TO + P04), CC map, clock sync (TO + P03), limitations | `ui/string_ui.cpp` (`_process_midi`), `string/synclock.*` |
 
 ## Architecture in one picture
 
