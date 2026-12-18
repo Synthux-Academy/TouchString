@@ -21,6 +21,7 @@ _human_note_chance    { 0 },
 _human_string_chance  { 0 },
 _volume               { 1.f },
 _soft_scale           { 1.f },
+_bus_env              { 0.f },
 _is_arp_on            { false },
 _exciter_mode         { 0 },
 _input_volume         { 0.f },
@@ -135,14 +136,10 @@ void String::_update_damping() {
   float base_d = _damping * (0.25f + 0.75f * _soft_scale);
   if (_is_dampen_active) {
     float choke = daisysp::fclamp(1.0f - 1.25f * _dampen_pressure, 0.001f, 1.0f);
-    float eff_damping = base_d * choke;
-    for (size_t i = 0; i < kVoicesCount; i++) {
-      _vox[i].SetDamping(daisysp::fclamp(eff_damping + _damp_offset[i], 0.f, 1.f));
-    }
-  } else {
-    for (size_t i = 0; i < kVoicesCount; i++) {
-      _vox[i].SetDamping(daisysp::fclamp(base_d + _damp_offset[i], 0.f, 1.f));
-    }
+    base_d *= choke;
+  }
+  for (size_t i = 0; i < kVoicesCount; i++) {
+    _vox[i].SetDamping(daisysp::fclamp(base_d + _damp_offset[i], 0.f, kMaxDamping));
   }
 }
 
@@ -361,6 +358,7 @@ void String::Reset() {
   _bright_offset.fill(0.f);
   _struct_offset.fill(0.f);
   _damp_offset.fill(0.f);
+  _bus_env = 0.f;
   for (auto& v : _vox) {
     v.SetSustain(false);
     v.SetBowPressure(0.0f);
@@ -389,8 +387,8 @@ void String::Process(const float * const *in, float **out, size_t size) {
         sum_l += s * kPanL[v];
         sum_r += s * kPanR[v];
       }
-      sum_l *= 0.65f;
-      sum_r *= 0.65f;
+      sum_l *= 0.52f;
+      sum_r *= 0.52f;
     }
 
     // Acoustic wooden body soundboard formant resonance (~310 Hz)
@@ -402,12 +400,24 @@ void String::Process(const float * const *in, float **out, size_t size) {
     sum_l = _dc_block_l.Process(sum_l);
     sum_r = _dc_block_r.Process(sum_r);
 
+    // Level loud chords before the overdrive (shared by both channels, so the stereo image holds).
+    // Attack ~0.3 ms, release ~50 ms, gain reduction starts at 0.35.
+    float peak = fmaxf(fabsf(sum_l), fabsf(sum_r));
+    float env_coeff = (peak > _bus_env) ? 0.08f : 0.0004f;
+    _bus_env += (peak - _bus_env) * env_coeff;
+    constexpr float kBusKnee = 0.35f;
+    if (_bus_env > kBusKnee) {
+      float bus_gain = (kBusKnee + (_bus_env - kBusKnee) * 0.12f) / _bus_env;
+      sum_l *= bus_gain;
+      sum_r *= bus_gain;
+    }
+
     _bus[0] = _drive.Process(sum_l) * _volume;
     _bus[1] = _drive.Process(sum_r) * _volume;
     _xfade.Process(0, 0, _bus[0], _bus[1], _reverb_in[0], _reverb_in[1]);
     _reverb.Process(_reverb_in[0], _reverb_in[1], &(_reverb_out[0]), &(_reverb_out[1]));
-    out[0][i] = daisysp::SoftLimit(_bus[0] + _reverb_out[0]);
-    out[1][i] = daisysp::SoftLimit(_bus[1] + _reverb_out[1]);
+    out[0][i] = daisysp::SoftClip(_bus[0] + _reverb_out[0]);
+    out[1][i] = daisysp::SoftClip(_bus[1] + _reverb_out[1]);
   }
 };
 
@@ -591,7 +601,7 @@ void String::_humanize_and_apply(uint8_t voice_num) {
       // Bipolar variations around center (dice 0..100 -> -50..+50)
       _bright_offset[voice_num] = (static_cast<float>(bright_dice) - 50.f) * 0.003f;
       _struct_offset[voice_num] = (static_cast<float>(structure_dice) - 50.f) * 0.003f;
-      _damp_offset[voice_num]   = (static_cast<float>(damping_dice) - 50.f) * 0.004f;
+      _damp_offset[voice_num]   = (static_cast<float>(damping_dice) - 50.f) * 0.002f;
     } else {
       _bright_offset[voice_num] = 0.f;
       _struct_offset[voice_num] = 0.f;
@@ -608,5 +618,5 @@ void String::_humanize_and_apply(uint8_t voice_num) {
   if (_is_dampen_active) {
     base_d *= daisysp::fclamp(1.0f - 1.25f * _dampen_pressure, 0.001f, 1.0f);
   }
-  _vox[voice_num].SetDamping(daisysp::fclamp(base_d + _damp_offset[voice_num], 0.f, 1.f));
+  _vox[voice_num].SetDamping(daisysp::fclamp(base_d + _damp_offset[voice_num], 0.f, kMaxDamping));
 };
