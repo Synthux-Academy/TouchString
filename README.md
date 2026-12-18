@@ -86,8 +86,14 @@ The onboard LED provides rich visual feedback:
 ### MIDI
 TouchString appears as a USB MIDI device when connected via the Daisy Seed's USB port. It listens on all MIDI channels.
 
+- **Notes**: Play chromatic notes with velocity on any channel, alongside the pads. The scale does not affect them, the octave pads (P00 / P02) and Pitch do.
+- **Strings**: MIDI notes share the 7 strings with the pads and use free strings first. Mono mode, the arpeggiator and latch work as on the pads.
+- **Bow**: In the two bow modes, velocity sets the bow pressure for as long as the key is held.
+- **Notes knob (S34)**: Adds only octave jumps to MIDI notes, no random scale notes.
+
 | CC | Control |
 |---|---|
+| 64 | Sustain pedal for MIDI notes |
 | 70 | S30 **Brightness** |
 | 71 | S31 **Pitch** |
 | 72 | S32 **Timbre** |
@@ -98,7 +104,8 @@ TouchString appears as a USB MIDI device when connected via the Daisy Seed's USB
 | 77 | **Reverb Mix** (TO + S35) |
 | 78 | **Pattern Shift** (TO + S33) |
 | 79 | S36 **Drive / Volume** |
-| 123 | All Notes Off (stops all strings and clears the arpeggiator) |
+| 121 | Reset controllers (releases the sustain pedal) |
+| 120, 123 | All Notes Off (stops bowed strings and clears the arpeggiator) |
 
 - **Soft Takeover**: A value set via MIDI CC is kept until the corresponding knob or fader is moved; from then on the physical control takes over again.
 - **MIDI Clock Sync**: Hold P10 + P03 to toggle external MIDI clock sync. When on, the arpeggiator follows incoming MIDI clock and starts on the next clock pulse; if the clock stops for more than a second, the pattern restarts with the next pulse.

@@ -1,6 +1,6 @@
 # Core DSP Spec — `string/`
 
-The sound engine: class `synthux::String` ([string/string.h](../string/string.h), [string/string.cpp](../string/string.cpp)) owns 7 voices, the master bus and the arpeggiator. It knows nothing about pads or knobs; it only exposes setters taking normalised values (0..1) and scale-degree note indices (0..6).
+The sound engine: class `synthux::String` ([string/string.h](../string/string.h), [string/string.cpp](../string/string.cpp)) owns 7 voices, the master bus and the arpeggiator. It knows nothing about pads or knobs; it only exposes setters taking normalised values (0..1) and note numbers: scale degrees 0..6 for pads, chromatic MIDI notes through `MidiNoteOn`.
 
 ## 1. Component map
 
@@ -13,11 +13,11 @@ The sound engine: class `synthux::String` ([string/string.h](../string/string.h)
 | `synclock.h/.cpp` | `bleeptools::SynClock` | Internal clock (48 PPQN) with explicit external-clock (24 PPQN) sync — copied from Spotykach MK II `src/core/synclock.*` |
 | `trigger.h/.cpp` | `Trigger` | Divides clock to 16th notes (swing supported, unused) |
 | `cpattern.h/.cpp` | `CPattern` | 16-step Euclidean/Christoffel rhythm with rotation |
-| `arp.h` | `Arp<8,4>` | Note list (sorted linked list + input order), as-played stepping |
-| `latch.h` | `Latch<8>` | Momentary/latched hold of arp input notes |
+| `arp.h` | `Arp<16,4>` | Note list (sorted linked list + input order), as-played stepping |
+| `latch.h` | `Latch<16>` | Momentary/latched hold of arp input notes |
 | `xfade.h` | `XFade` | Square-law crossfade, used as reverb send gain |
 
-Constants: `String::kVoicesCount = 7`, `String::kNotesCount = 8` (arp/latch capacity; note index 7 is never produced), `kPPQN = 48`, `kPPQNExtern = 24`.
+Constants: `String::kVoicesCount = 7`, `String::kNotesCount = 16` (arp, latch and mono stack capacity), `kPPQN = 48`, `kPPQNExtern = 24`.
 
 ## 2. Signal flow (per sample, `String::Process`)
 
@@ -81,18 +81,20 @@ Changing mode zeroes bow pressure and sustain on all voices.
 
 | Path | 0 Pluck | 1 Pluck + Bow on hold | 2 Bow |
 |---|---|---|---|
-| `NoteOn`, arp off, poly | `NoteOn(freq, vel)`, bow off | same as 0 (bow is added later by UI pressure) | `SetFreq` + `SetBowPressure(vel)` (no pluck) |
+| `NoteOn`, arp off, poly | `NoteOn(freq, vel)`, bow off | same as 0 (bow is added later by UI pressure or `ProcessMidiVoices`) | `SetFreq` + `SetBowPressure(vel)` (no pluck) |
 | `NoteOn`, arp off, mono | pluck on `vox[0]` | `vox[0].NoteOn` (keeps bow) | `vox[0].SetFreq` (glide) + bow |
 | `NoteOff`, arp off, poly | sustain/bow off | sustain/bow off | sustain/bow off |
 | `NoteOff`, mono, stack not empty | nothing (no re-pluck) | glide to previous note **if** bowing, bow ×0.65 | glide + bow at previous note's pressure (min 0.6 if < 0.2) |
 | Arp step (`_on_arp_note_on`) | pluck vel `clamp(√p,.25,1)` (0.85 if p ≤ .05) | pluck + sustain bow `clamp((p−.08)/.92·.5,.2,.7)` (0.35 default) | bow `0.24+0.36p` (0.35 default), sustain on |
 | Arp note-off | bow/sustain off | kept while pad pressure > 0.08 | mono: kept; poly: off |
 
-`p` = `_pad_pressure[num]` (live pad pressure written by UI each loop). Arp dynamics never use MIDI-style velocity — `Arp` always stores 127.
+`p` = `_key_pressure(key)`: live pad pressure (`_pad_pressure`, written by UI each loop) or the MIDI note's velocity. `Arp` always stores 127 as velocity, and nothing reads it.
 
 ### 4.2 Poly vs mono (`SetMono`, toggled from UI)
-- Poly: voice index = note index; up to 7 simultaneous notes, each its own pan.
-- Mono: only `_vox[0]` is rendered (centre). Last-note priority via `_mono_stack` (size ≤ 7). `ActiveMonoPad()` returns top of stack (UI routes that pad's pressure to voice 0). In arp mode each arp step resets voices 1..6.
+- **Keys**: the voices, mono stack, latch and arp all hold keys. `0..127` is a sounding MIDI note, `kPadKey | 0..6` (0x80..0x86) a pad, `kNoKey` (0xFF) nothing. `NoteOn`/`MidiNoteOn` and their note-offs all go through `_key_on`/`_key_off`.
+- Poly: up to 7 simultaneous notes, each voice with its own pan. A pad always plays voice = pad. A MIDI note picks one in `_voice_for`: the voice that played this key last, else silent, else the oldest released, else the oldest held.
+- `_voice_key[i]` is the last key a voice played and stays set while it rings out. `_held_voices` has a bit per voice whose pad or key is down.
+- Mono: only `_vox[0]` is rendered (centre). Last-note priority via `_mono_stack` (size ≤ 16). `ActiveMonoPad()` returns the top of the stack, or −1 for a MIDI note (UI routes that pad's pressure to voice 0). In arp mode each arp step resets voices 1..6.
 - Switching mode clears the stack and `Reset()`s all voices.
 
 ### 4.3 Octave & pitch
@@ -121,14 +123,14 @@ The UI calls these every tick. `SetTransp`, `SetBrightness`, `SetStructure` and 
 `soft_scale` also scales note velocity (`vel·(0.15 + 0.85·soft)`) and arp bow pressure (`·(0.25 + 0.75·soft)`).
 
 ### 4.5 `Reset()`
-Resets trigger/pattern, clears arp + latch, clears mono stack, sets all `_voice_oct_mult` to current octave, clears humanize offsets, zeroes sustain/bow/aftertouch on all voices. Called on arp on/off transitions, when the arp runs out of notes, from `SetLatch` whenever arp is on with no notes (i.e. every UI loop while idle), and by MIDI CC 123.
+Resets trigger/pattern, clears arp + latch, clears mono stack, sets all `_voice_oct_mult` to current octave, clears humanize offsets, zeroes sustain/bow/aftertouch on all voices. Called on arp on/off transitions, when the arp runs out of notes, from `SetLatch` whenever arp is on with no notes (i.e. every UI loop while idle), and by `AllNotesOff()` (MIDI CC 120/123). It leaves the sustain pedal alone.
 
 ## 5. Sequencing (arpeggiator)
 
 Chain (inside audio ISR): `_process_clock()` → `SynClock` 48 PPQN tick → `String::_on_clock_tick` → beat pulse every 48 ticks → `Trigger::Tick()` (true every 12 ticks = 16th) **and** `CPattern::Tick()` (true if step is an onset) → `Arp::Trigger()` → `_on_arp_note_on/off`.
 
 ### 5.1 Note input path when arp is on
-`String::NoteOn(num)` → stores octave → `Latch::note_on` → `Arp::NoteOn(num, 127)`. The clock runs whenever the arp is on (`_is_arp_on`); it only produces notes while the arp holds notes. `NoteOff` → `Latch::note_off` → (if not latched) `Arp::NoteOff`; if arp empties → `Reset()`.
+`String::NoteOn(num)` / `MidiNoteOn` → `_key_on(key)` → `Latch::note_on` → `Arp::NoteOn(key, 127)`. The clock runs whenever the arp is on (`_is_arp_on`); it only produces notes while the arp holds notes. `NoteOff` → `Latch::note_off` → (if not latched) `Arp::NoteOff`; if arp empties → `Reset()`.
 
 ### 5.2 `SynClock` and `_process_clock()`
 `bleeptools::SynClock` is a verbatim copy of Spotykach MK II's clock, so keep it diffable. TouchString-specific edits are marked `// TouchString:` (`_external_clock` initialised; `set_external_clock(false)` restores the manual tempo). API: `init(update_interval_mks, ppqn_out)`, `set_ppqn_in`, `set_tempo(bpm)` (ignores changes < 0.01 BPM), `run()` (resets; in external mode only arms), `stop()`, `reset()`, `tick(external_pulse)`, `set_external_clock(bool)`, `set_on_tick(void(bool external))`.
@@ -154,10 +156,10 @@ Fires every 12 ticks. Swing is implemented (`SetSwing`) but never called → str
 ### 5.4 `CPattern`
 16 steps. `SetOnsets(v)`: onsets = `round(v·15) + 1` (1..16), distributed by the Christoffel-word algorithm (Euclidean). `SetShift(v)`: rotation `round(v·16)` steps. Pattern position advances only on Trigger hits.
 
-### 5.5 `Arp<8, 4>`
-Configured at init: forward, `as_played = true` (cycles in press order, not pitch order), rand chance 0, non-legato (previous note gets note-off before next note-on). Template `ppqn = 4` makes `Trigger()` step on every call. Holds 8 notes; when full, the oldest is stolen. Internally a doubly linked list sorted by pitch with sentinel slot 0 plus `_input_order[]`.
+### 5.5 `Arp<16, 4>`
+Configured at init: forward, `as_played = true` (cycles in press order, not pitch order), rand chance 0, non-legato (previous note gets note-off before next note-on). Template `ppqn = 4` makes `Trigger()` step on every call. Holds 16 notes; when full, the oldest is stolen (the latch fills up first and ignores new notes). Internally a doubly linked list sorted by pitch with sentinel slot 0 plus `_input_order[]`.
 
-Note randomisation (`_humanized_note_freq`, S34, arp only), chance c = 0..100:
+Note randomisation (`_humanized_note_freq`, S34, arp only), chance c = 0..100. MIDI notes only get octave ±1 with prob c (`_humanized_midi_freq`).
 | c | Behaviour |
 |---|---|
 | ≤ 2 | off |
@@ -165,12 +167,12 @@ Note randomisation (`_humanized_note_freq`, S34, arp only), chance c = 0..100:
 | 33–65 | with prob c: 50 % random scale note, then 25 % −1 oct / 25 % +1 oct |
 | ≥ 66 | prob c random scale note; always 20 % +1 oct / 20 % −1 oct |
 
-### 5.6 `Latch<8>`
+### 5.6 `Latch<16>`
 - Latch off: note_off releases immediately.
 - Latch on: released notes stay held. On a new `note_on`, every held note that is not physically down is released first ⇒ "lift all fingers and play a new chord" replaces the old one; adding a finger while still holding others extends it.
 - Turning latch off releases held notes that are not physically down.
 - Lifted notes are released lowest number first. The order decides which arp step plays next, so keep it.
-- Holds up to 8 notes of any number below 0xFE in a fixed slot array. Callbacks are plain function pointers with a context pointer (`set_callbacks`), because `std::function` costs ~600 B more flash here.
+- Holds up to 16 notes of any number below 0xFE in a fixed slot array. Callbacks are plain function pointers with a context pointer (`set_callbacks`), because `std::function` costs ~600 B more flash here.
 
 ## 6. Scales
 
@@ -180,9 +182,9 @@ To add a scale: append a row, increment `kStringScalesCount`. UI direct-select o
 
 ## 7. Invariants & gotchas
 
-- Voice index == note index in poly; never introduce dynamic allocation without updating UI pressure routing (`ui.md` §4) and pan tables.
+- A pad always plays its own voice in poly. The UI writes pad pressure to a voice only if `!IsVoiceMidi(i)`, otherwise it would stop the bow of MIDI notes (`ui.md` §4).
 - Arp callbacks run in the ISR; UI setters run in main loop. Don't add multi-step state transitions that must be atomic without guarding them.
 - `_humanize_and_apply` must apply the same soft-scale and choke as `_update_damping`. The UI no longer re-applies damping every tick, so a wrong value stays until the next knob move or note.
 - `SetBrightness/SetStructure/SetDamping` apply **live** to ringing voices (UI comments saying "sample-and-hold at pluck time" are stale).
 - `Overdrive` instance is shared by both channels — fine only because it is stateless.
-- Dead code (safe to remove for flash space): `String::SetNoteFreq`, `String::SetBowPressure`, `String::SetSustain`, `String::IsNoteLatched`, `String::_note_hold/_note_on`, `String::InputVolume`, `Vox::BowStroke`, `Vox::IsActive`, `Trigger::SetSwing`, `CPattern::SetMaxOnsets/Length`, `SynClock::tempo()`/`ppqn_in()`.
+- Dead code (safe to remove for flash space): `String::SetNoteFreq`, `String::SetBowPressure`, `String::SetSustain`, `String::IsNoteLatched`, `String::InputVolume`, `Vox::BowStroke`, `Trigger::SetSwing`, `CPattern::SetMaxOnsets/Length`, `SynClock::tempo()`/`ppqn_in()`.

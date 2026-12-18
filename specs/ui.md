@@ -84,9 +84,11 @@ Every tick: `SetExciterMode(mode)`, `SetLatch(pos == UP)`, `SetArpOn(pos != DOWN
    - Mode 2 (Bow): `press` if arp off, else 0 (arp sets bow itself).
    - Mode 1 (Pluck+Bow): if held > 5 ticks (~20 ms) and `press > 0.08`: `clamp((press−0.08)/0.92 · 0.70, 0, 0.85)`, else 0.
    - Mode 0: 0.
-3. **Poly**: if arp off **or** mode 1 → `SetVoicePressure(i, bow_p)`, `SetVoiceSustain(i, bow_p > 0.001)`. In mode 0 also `SetVoiceAftertouch(i, press)`.
+3. **Poly**: skipped for voices playing a MIDI note (`IsVoiceMidi(i)`). If arp off **or** mode 1 → `SetVoicePressure(i, bow_p)`, `SetVoiceSustain(i, bow_p > 0.001)`. In mode 0 also `SetVoiceAftertouch(i, press)`.
    - Consequence: in Pluck+Bow with arp on, voices whose pads are not physically held get bow forced to 0 every tick, so only fingers on pads sustain a bowed chord under the arp.
-4. **Mono**: only the pad at `ActiveMonoPad()` (top of mono stack) drives voice 0: pressure/sustain as above; aftertouch only in mode 0.
+4. **Mono**: only the pad at `ActiveMonoPad()` (top of mono stack) drives voice 0: pressure/sustain as above; aftertouch only in mode 0. Skipped while voice 0 plays a MIDI note.
+
+Afterwards `ProcessMidiVoices()` bows the held MIDI notes, also while CH is held.
 
 ## 5. Soft takeover — `MValue` ([ui/mvalue.h](../ui/mvalue.h))
 
