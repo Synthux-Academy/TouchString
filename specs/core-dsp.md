@@ -24,14 +24,15 @@ Constants: `String::kVoicesCount = 7`, `String::kNotesCount = 8` (arp/latch capa
 ```
 in L,R ──(L+R)/2 × _input_volume ──SoftLimit(×1.5)──┐  (only if _input_volume > 0.005)
                                                     │ ext × 0.40 fed into EVERY voice's exciter
-Poly:  Σ_v Vox[v].Process(ext) × kPanL/R[v]  × 0.65 ┤
+Poly:  Σ_v Vox[v].Process(ext) × kPanL/R[v]  × 0.52 ┤
 Mono:  Vox[0].Process(ext) × 0.7071 (both channels) ┘
    → body formant: x·0.76 + SVF(310 Hz, res 0.40).Band·0.24   (per channel)
    → DcBlock
+   → bus leveler: envelope of max(|L|,|R|), attack 0.08/sample, release 0.0004/sample, above 0.35 only 12 % of the excess passes
    → Overdrive (single shared instance, stateless) × _volume  = bus
    → reverb send = bus × (2m − m²)   (XFade with lhs = 0; m = reverb "mix")
    → ReverbSc (feedback kReverbFeedback=0.8, LP kReverLPFreq=10 kHz)
-   → out = SoftLimit(bus + wet)       (dry is always 100 %; "mix" is really a send level)
+   → out = SoftClip(bus + wet)       (dry is always 100 %; "mix" is really a send level)
 ```
 
 `String::_process_clock()` runs once at the top of every block (1 ms) and calls `SynClock::tick()`, so arp events are block-quantised.
@@ -44,7 +45,7 @@ Pan law tables (`kPanL/kPanR`) map pads left→right: v0 far L, v1 mid L, v2 cen
 `_base_freq` (target before bends) → `_target_freq` (with aftertouch bend / bow flatten) → `_current_freq` (slewed). Effective string freq = `clamp(_current_freq × _freq_mult, 20, 8000)`; `_freq_mult` is the global transpose.
 
 ### 3.2 Excitation sources (summed into `exc`)
-1. **Pluck burst** — on `NoteOn(freq, vel)`: white noise for `_remaining_impulse = min(1/f0, 1024)` samples (≈ one period) at amplitude `strike_gain × 0.70`, where `strike_gain = vel·(0.05 + 0.95·vel)·clamp(√(f/261.63), 0.6, 1.2)`. Also sets `_accent = clamp(0.04 + 0.9·vel, .02, .95)`.
+1. **Pluck burst** — on `NoteOn(freq, vel)`: for `_remaining_impulse = min(1/f0, 1024)` samples (≈ one period), `strike_gain × 0.75 × (0.65·noise·(0.4 + 0.6·win) ± 0.3·win)`. `win` is a triangle over the burst and the sign flips halfway. Here `strike_gain = vel·(0.05 + 0.95·vel)·clamp(√(f/261.63), 0.6, 1.2)`. Also sets `_accent = clamp(0.04 + 0.9·vel, .02, .95)`.
 2. **Bow** — `_bow_env` slews toward `_bow_pressure` (rise 0.004/sample, fall 0.008/sample). Stick-slip friction:
    `v_rel = bow_env − 0.6·last_out; friction = v_rel/(1+4.5·v_rel²); bow_force = (friction − static(bow_env))·bow_env·0.28·freq_scale` plus rosin noise `noise·bow_env·0.045·(0.3+|v_rel|)·freq_scale`. `freq_scale = clamp(√(220/f), 0.35, 1.4)`.
 3. **External input** — added directly (strings resonate sympathetically with audio in).
@@ -53,7 +54,7 @@ Pan law tables (`kPanL/kPanR`) map pads left→right: v0 far L, v1 mid L, v2 cen
 `daisysp::Svf` low-pass, res 0. Cutoff (normalised) = `clamp(3.5·f0·bright_ratio, 1.5·f0, max)`, `max` blends 0.33 (pluck) → 0.09 (bow) by `clamp(bow_env·2.5)`. `bright_ratio = 2^((eff_b(2−eff_b) − 0.5)·72/12)`, `eff_b = brightness + 0.3·accent·(1−brightness)`, where *accent* = `_bow_env` while bowing else `_accent`. Filter freq only re-set if it moves > 5 Hz.
 
 ### 3.4 String params pushed into `FastString`
-`brightness = clamp(eff_b, 0, .95)`, `damping = clamp(damping + 0.2·accent·(1−damping), 0, .95)`. Recomputed on parameter change and whenever `_bow_env` moves > 0.02.
+`brightness = clamp(eff_b, 0, .95)`, `damping = clamp(damping + 0.2·accent·(1−damping), 0, .95)`. Recomputed on parameter change and whenever `_bow_env` moves > 0.03. Both go through `SetBrightnessAndDamping`, so the string coefficients are computed once.
 
 ### 3.5 Structure (timbre) mapping — `Vox::SetStructure`
 | structure | non-linearity | character |
@@ -65,13 +66,13 @@ Pan law tables (`kPanL/kPanR`) map pads left→right: v0 far L, v1 mid L, v2 cen
 ### 3.6 Pitch modulation
 - **Pluck aftertouch** (only when not bowing): 12 000-sample (250 ms) lockout after `NoteOn`; at its end the resting pressure is captured as baseline (`clamp(.1,.85)`). Pressure > baseline + 0.06 bends **up** to +1.5 % (~+25 cents), smoothing 0.003/sample.
 - **Bow flattening**: up to −0.3 % when `bow_env > 0.55`.
-- **Slew**: `_current_freq` approaches target at 0.02/sample (pluck) or 0.0025/sample (bowing) — the latter is the mono-mode portamento. `SetFreq()` jumps immediately unless the voice is active **and** bowing; `NoteOn()` always jumps.
+- **Slew**: `_current_freq` approaches target at 0.02/sample (pluck) or 0.0025/sample (bowing) — the latter is the mono-mode portamento. `SetFreq()` jumps immediately unless the voice is active **and** bowing; `NoteOn()` always jumps. The slew runs per sample, but the string is retuned every 16 samples (3 kHz) to keep the audio callback within its 1 ms budget.
 
 ### 3.7 Activity / CPU gating
 A voice goes inactive after 2400 consecutive samples (50 ms) with `|out| < 5e-5` and no impulse/bow/ext input; inactive voices return 0 without computing. Any `|ext_in| > 1e-4`, `NoteOn`, `SetSustain(true)` or bow pressure > 0.001 reactivates. `FastString` resets itself on NaN/Inf.
 
 ### 3.8 `FastString`
-Delay line 1024 samples (+ 256 all-pass stretch line). Damping cutoff (semitones above f0) = `min(12 + d²·60 + b·24, 84)`; `d ≥ 0.95` ramps toward infinite sustain. Low notes whose period exceeds 1020 samples (< ~47 Hz) run with sample-rate conversion (`src_ratio_ < 1`) and linear crossfade. Coefficients are precomputed in `_update_*` on change — keep `powf/atanf` out of the per-sample path.
+Delay line 1024 samples (+ 256 all-pass stretch line). Damping cutoff (semitones above f0) = `min(12 + d²·60 + b·24, 84)`; `d ≥ 0.95` ramps toward infinite sustain. Low notes whose period exceeds 1020 samples (< ~47 Hz) run with sample-rate conversion (`src_ratio_ < 1`) and linear crossfade. Loop delay is compensated for the phase delay at f0 of the 1-pole TPT damping filter, `DcBlock` phase lead, and the integer-delay dispersion all-pass filter. Coefficients and compensated delays are precomputed in `_update_*` on change so `powf/atanf/sinf/cosf` stay out of the per-sample path. The public setters hold a `ScopedIrqBlocker`, because both the main loop and the audio callback call them.
 
 ## 4. Engine behaviour (`String`)
 
@@ -101,16 +102,18 @@ Changing mode zeroes bow pressure and sustain on all voices.
 - Final freq: `scale[i] × voice_oct_mult[i] (× humanize octave/note) × trans_mult × (1 + bend)`, clamped 20–8000 Hz.
 
 ### 4.4 Timbre setters (all 0..1)
+The UI calls these every tick. `SetTransp`, `SetBrightness`, `SetStructure` and `SetDamping` return early if the value moved < 0.0005; `SetDrive` re-applies damping only if `soft_scale` moved > 0.001.
+
 | Setter | Effect |
 |---|---|
 | `SetBrightness(v)` | All voices, live: `v + _bright_offset[i]` |
 | `SetStructure(v)` | All voices, live: `v + _struct_offset[i]` |
-| `SetDamping(v)` | `_damping = 0.7·v`; effective = `_damping·(0.25 + 0.75·soft_scale)` × dampen choke + `_damp_offset[i]` |
+| `SetDamping(v)` | `_damping = 0.7·v`; effective = `_damping·(0.25 + 0.75·soft_scale)` × dampen choke + `_damp_offset[i]`, capped at `kMaxDamping` (0.72) |
 | `SetDampenPad(active, p)` | Choke multiplier `clamp(1 − 1.25p, .001, 1)`; bow pressure scaled by `clamp(1 − 1.4p)` in `SetVoicePressure`; p > 0.4 kills all bows/sustain |
-| `SetDrive(v)` | v ≤ 0.3: drive 0.2, `soft_scale = v/0.3`, volume = soft²; v > 0.3: soft = 1, `u=(v−.3)/.7`, drive `0.2+0.3u`, volume `(1−0.55u)²` (loudness compensation) |
+| `SetDrive(v)` | v ≤ 0.3: drive 0.2, `soft_scale = v/0.3`, volume = soft²; v > 0.3: soft = 1, `u=(v−.3)/.7`, drive `0.2+0.22u`, volume `(1−0.5u)²` (loudness compensation) |
 | `SetInputVolume(v)` | External audio level into strings |
 | `SetReverbMix(v)` | Send = `2v − v²` |
-| `SetHumanStringChance(v)` | 0..100 % chance per note-on to randomise brightness/structure (±0.15) and damping (±0.2) offsets for that voice (`_humanize_and_apply`); ≤ 2 % → off |
+| `SetHumanStringChance(v)` | 0..100 % chance per note-on to randomise brightness/structure (±0.15) and damping (±0.1) offsets for that voice (`_humanize_and_apply`); ≤ 2 % → off |
 | `SetHumanNoteChance(v)` | Arp only, see §5.5 |
 | `SetVoicePressure/Sustain/Aftertouch(i, …)` | Per-voice bow pressure, sustain flag, aftertouch target (UI drives these every loop) |
 | `SetPadPressure(i, p)` | Stores `_pad_pressure[i]` (used by arp dynamics) and sets voice aftertouch |
@@ -177,7 +180,7 @@ To add a scale: append a row, increment `kStringScalesCount`. UI direct-select o
 
 - Voice index == note index in poly; never introduce dynamic allocation without updating UI pressure routing (`ui.md` §4) and pan tables.
 - Arp callbacks run in the ISR; UI setters run in main loop. Don't add multi-step state transitions that must be atomic without guarding them.
-- `_humanize_and_apply` sets voice damping from raw `_damping` (ignoring soft-scale/choke); `_update_damping` corrects it on the next UI loop (~4 ms).
+- `_humanize_and_apply` must apply the same soft-scale and choke as `_update_damping`. The UI no longer re-applies damping every tick, so a wrong value stays until the next knob move or note.
 - `SetBrightness/SetStructure/SetDamping` apply **live** to ringing voices (UI comments saying "sample-and-hold at pluck time" are stale).
 - `Overdrive` instance is shared by both channels — fine only because it is stateless.
 - Dead code (safe to remove for flash space): `String::SetNoteFreq`, `String::SetBowPressure`, `String::SetSustain`, `String::IsNoteLatched`, `String::_note_hold/_note_on`, `String::InputVolume`, `Vox::BowStroke`, `Vox::IsActive`, `Trigger::SetSwing`, `CPattern::SetMaxOnsets/Length`, `SynClock::tempo()`/`ppqn_in()`.

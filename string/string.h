@@ -121,19 +121,22 @@ public:
 
   void SetDrive(const float value) {
     const float kBreak = 0.30f;
+    float new_soft = 1.0f;
     if (value <= kBreak) {
       _drive.SetDrive(0.2f);
       float atten = value / kBreak;
       _volume = atten * atten;
-      _soft_scale = atten;
+      new_soft = atten;
     } else {
-      _soft_scale = 1.0f;
       float u = (value - kBreak) / (1.0f - kBreak);
-      _drive.SetDrive(0.2f + u * 0.3f);
-      float comp = 1.0f - u * 0.55f;
+      _drive.SetDrive(0.2f + u * 0.22f);
+      float comp = 1.0f - u * 0.50f;
       _volume = comp * comp;
     }
-    _update_damping();
+    if (fabsf(new_soft - _soft_scale) > 0.001f) {
+      _soft_scale = new_soft;
+      _update_damping();
+    }
   }
 
   void SetInputVolume(const float value) { _input_volume = daisysp::fclamp(value, 0.f, 1.f); }
@@ -163,6 +166,8 @@ private:
   static constexpr float kBpmMin = 40.f;
   static constexpr float kBpmMax = 240.f;
   static constexpr float kBpmStep = 10.f;
+  // Higher voice damping plus the per-note accent can build up into runaway feedback.
+  static constexpr float kMaxDamping = 0.72f;
 
   Scale _scale;
   std::array<Vox, kVoicesCount> _vox;
@@ -204,6 +209,7 @@ private:
   uint8_t _human_string_chance;
   float _volume;
   float _soft_scale;
+  float _bus_env;
   bool _is_arp_on;
   int _exciter_mode;
   float _input_volume;
