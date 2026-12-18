@@ -20,6 +20,9 @@ include $(SYSTEM_FILES_DIR)/Makefile
 
 CPP_STANDARD = -std=gnu++17
 
+# The UI and touch code only runs in the main loop, so optimize it for size.
+$(addprefix $(BUILD_DIR)/,$(notdir $(patsubst %.cpp,%.o,$(wildcard touch/*.cpp ui/*.cpp)))): OPT = -Os
+
 # Bare-metal firmware has no OS loader enforcing W^X on ELF program
 # headers, so the RWX LOAD segment warning (binutils >= 2.39) is cosmetic.
 LDFLAGS += -Wl,--no-warn-rwx-segments

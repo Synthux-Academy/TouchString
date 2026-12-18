@@ -154,8 +154,8 @@ private:
   void _on_arp_note_on(uint8_t num, uint8_t vel);
   void _on_arp_note_off(uint8_t num);
 
-  void _on_latch_note_on(uint8_t num);
-  void _on_latch_note_off(uint8_t num);
+  static void _on_latch_note_on(void* self, uint8_t num);
+  static void _on_latch_note_off(void* self, uint8_t num);
 
   float _humanized_note_freq(uint8_t note);
   void _humanize_and_apply(uint8_t voice_num);

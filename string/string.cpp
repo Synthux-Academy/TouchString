@@ -3,7 +3,10 @@
 
 using namespace synthux;
 
-String::String():
+// Optimized for size. For code that runs at startup or in the main loop, never in the audio callback.
+#define MAIN_LOOP __attribute__((cold))
+
+MAIN_LOOP String::String():
 _trigger              { Trigger(kPPQN) },
 _dice                 { std::uniform_int_distribution<uint8_t>(0, 100) },
 _bpm                  { 120.f },
@@ -47,7 +50,7 @@ _beat_pulse           { false }
   _bus.fill(0.f);
 };
 
-void String::SetMono(const bool mono) {
+MAIN_LOOP void String::SetMono(const bool mono) {
   if (_is_mono != mono) {
     _is_mono = mono;
     _mono_stack_size = 0;
@@ -57,7 +60,7 @@ void String::SetMono(const bool mono) {
   }
 }
 
-void String::Init(const float sample_rate, const float buffer_size) {
+MAIN_LOOP void String::Init(const float sample_rate, const float buffer_size) {
   using namespace std::placeholders;
 
   _clock.init(static_cast<uint32_t>(1e6f * buffer_size / sample_rate), kPPQN);
@@ -68,10 +71,7 @@ void String::Init(const float sample_rate, const float buffer_size) {
   // No external clock pulse for 1 s => consider the clock gone
   _ext_timeout_blocks = static_cast<uint32_t>(sample_rate / buffer_size);
 
-  auto on_latch_note_on = std::bind(&String::_on_latch_note_on, this, _1);
-  auto on_latch_note_off = std::bind(&String::_on_latch_note_off, this, _1);
-  _latch.set_on_note_on(on_latch_note_on);
-  _latch.set_on_note_off(on_latch_note_off);
+  _latch.set_callbacks(this, _on_latch_note_on, _on_latch_note_off);
 
   auto on_arp_note_on = std::bind(&String::_on_arp_note_on, this, _1, _2);
   auto on_arp_note_off = std::bind(&String::_on_arp_note_off, this, _1);
@@ -104,7 +104,7 @@ void String::Init(const float sample_rate, const float buffer_size) {
   _reverb.SetLpFreq(kReverLPFreq);
 };
 
-void String::SetLatch(const bool on) {
+MAIN_LOOP void String::SetLatch(const bool on) {
     _latch.set_on(on);
     if (_is_arp_on && !_arp.HasNote()) Reset();
 };
@@ -116,14 +116,14 @@ void String::SetBpm(const float bpm) {
   _beat_pulse = true;
 }
 
-void String::SetScaleIndex(const uint8_t index) {
+MAIN_LOOP void String::SetScaleIndex(const uint8_t index) {
   _scale.SetScaleIndex(index);
   for (size_t i = 0; i < kVoicesCount; i++) {
     _vox[i].SetFreq(_scale.FreqAt(i) * _voice_oct_mult[i]);
   }
 }
 
-void String::SetTransp(const float value) {
+MAIN_LOOP void String::SetTransp(const float value) {
   float new_mult = _scale.TransMult(value);
   if (fabsf(new_mult - _trans_mult) < 0.0005f) return;
   _trans_mult = new_mult;
@@ -132,7 +132,7 @@ void String::SetTransp(const float value) {
   }
 }
 
-void String::_update_damping() {
+MAIN_LOOP void String::_update_damping() {
   float base_d = _damping * (0.25f + 0.75f * _soft_scale);
   if (_is_dampen_active) {
     float choke = daisysp::fclamp(1.0f - 1.25f * _dampen_pressure, 0.001f, 1.0f);
@@ -143,7 +143,7 @@ void String::_update_damping() {
   }
 }
 
-void String::SetDampenPad(const bool active, const float pressure) {
+MAIN_LOOP void String::SetDampenPad(const bool active, const float pressure) {
   if (active == _is_dampen_active && !active) return;
   _is_dampen_active = active;
   _dampen_pressure = active ? pressure : 0.0f;
@@ -156,7 +156,7 @@ void String::SetDampenPad(const bool active, const float pressure) {
   }
 }
 
-void String::SetBrightness(const float value) {
+MAIN_LOOP void String::SetBrightness(const float value) {
   if (fabsf(value - _brightness) < 0.0005f) return;
   _brightness = value;
   for (size_t i = 0; i < kVoicesCount; i++) {
@@ -164,7 +164,7 @@ void String::SetBrightness(const float value) {
   }
 }
 
-void String::SetStructure(const float value) {
+MAIN_LOOP void String::SetStructure(const float value) {
   if (fabsf(value - _structure) < 0.0005f) return;
   _structure = value;
   for (size_t i = 0; i < kVoicesCount; i++) {
@@ -172,14 +172,14 @@ void String::SetStructure(const float value) {
   }
 }
 
-void String::SetDamping(const float value) {
+MAIN_LOOP void String::SetDamping(const float value) {
   float new_d = value * .7f;
   if (fabsf(new_d - _damping) < 0.0005f) return;
   _damping = new_d;
   _update_damping();
 }
 
-void String::SetVoicePressure(const uint8_t voice_num, const float pressure) {
+MAIN_LOOP void String::SetVoicePressure(const uint8_t voice_num, const float pressure) {
   if (voice_num < kVoicesCount) {
     float eff_p = pressure;
     if (_is_dampen_active) {
@@ -219,7 +219,7 @@ void String::SetNoteFreq(const uint8_t note_num) {
   }
 }
 
-void String::NoteOn(const uint8_t num, const float velocity) {
+MAIN_LOOP void String::NoteOn(const uint8_t num, const float velocity) {
   if (num < kVoicesCount) {
     float eff_vel = velocity * (0.15f + 0.85f * _soft_scale);
     _pad_pressure[num] = eff_vel;
@@ -289,7 +289,7 @@ void String::NoteOn(const uint8_t num, const float velocity) {
   }
 };
 
-void String::NoteOff(const uint8_t num) {
+MAIN_LOOP void String::NoteOff(const uint8_t num) {
   if (num < kVoicesCount) {
     _pad_pressure[num] = 0.0f;
     _vox[num].SetAftertouch(0.0f);
@@ -348,7 +348,7 @@ void String::NoteOff(const uint8_t num) {
   }
 };
 
-void String::Reset() {
+MAIN_LOOP void String::Reset() {
   _trigger.Reset();
   _pattern.Reset();
   _arp.Clear();
@@ -487,13 +487,11 @@ void String::_on_clock_tick(const bool /*external*/) {
   }
 };
 
-void String::_on_latch_note_on(uint8_t num) 
-{ 
-  _arp.NoteOn(num, 127); 
+void String::_on_latch_note_on(void* self, uint8_t num) {
+  static_cast<String*>(self)->_arp.NoteOn(num, 127);
 }
-void String::_on_latch_note_off(uint8_t num) 
-{ 
-  _arp.NoteOff(num); 
+void String::_on_latch_note_off(void* self, uint8_t num) {
+  static_cast<String*>(self)->_arp.NoteOff(num);
 }
 
 void String::_on_arp_note_on(uint8_t num, uint8_t vel) {
